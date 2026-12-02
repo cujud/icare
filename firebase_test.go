@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +58,45 @@ func TestFirebaseReadsDeviceSnapshot(t *testing.T) {
 	}
 	if len(history.Records) != 1 {
 		t.Fatalf("history entries = %d, want one exported record", len(history.Records))
+	}
+}
+
+func TestFirebaseReadsDeviceSnapshotBranchesConcurrently(t *testing.T) {
+	var mu sync.Mutex
+	arrived := 0
+	allArrived := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		arrived++
+		if arrived == 3 {
+			close(allArrived)
+		}
+		mu.Unlock()
+
+		select {
+		case <-allArrived:
+			writeFirebaseDeviceBranch(w, r)
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+
+	client := &firebaseRTDB{
+		databaseURL: server.URL,
+		authToken:   "test-id-token",
+		devicesPath: "devices",
+		httpClient:  server.Client(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := client.getDevice(ctx, "device-1"); err != nil {
+		t.Fatalf("read Firebase device snapshot: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if arrived != 3 {
+		t.Fatalf("Firebase device branch requests = %d, want all 3 branches", arrived)
 	}
 }
 
@@ -192,10 +232,13 @@ func TestDashboardUsesFirebaseDeviceSnapshot(t *testing.T) {
 	response := httptest.NewRecorder()
 	app.ServeHTTP(response, request)
 	body := response.Body.String()
-	for _, expected := range []string{"Realtime aktif", "Ketinggian air", `id="water-height-value">76.8</span> <span>cm</span>`, `id="distance-value">23.2</span> cm`, "OK", "Belum dikalibrasi", "MISSING_CONFIG", `name="device_id" value=""`, `id="water-chart-line"`, `id="sensor-readiness"`, `id="flow-rate-value"`, `id="device-stale-alert"`, `id="recommendation-text"`, "data-chart-start-ms=", "y1=\"108.0\"", "y1=\"136.0\"", "BERKALA_1_MENIT"} {
+	for _, expected := range []string{"Realtime aktif", "Ketinggian air", `id="water-height-value">76.8</span> <span>cm</span>`, `id="distance-value">23.2</span> cm`, "OK", "Belum dikalibrasi", "MISSING_CONFIG", `name="device_id" value=""`, `id="water-chart-line"`, `id="sensor-readiness"`, `id="flow-rate-value"`, `id="recommendation-text"`, "data-chart-start-ms=", "y1=\"108.0\"", "y1=\"136.0\"", "BERKALA_1_MENIT"} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("dashboard missing %q", expected)
 		}
+	}
+	if strings.Contains(body, "device-stale-alert") || strings.Contains(body, "Gateway belum mengirim data baru") {
+		t.Error("dashboard displayed the stale gateway alert")
 	}
 	if strings.Contains(body, "75 cm") || strings.Contains(body, "Data sensor contoh") {
 		t.Error("dashboard displayed demo telemetry despite a successful Firebase read")

@@ -21,13 +21,13 @@
   {{else}}
   <p class="muted">Akun Anda adalah pengguna biasa. Petak dan perangkat hanya dapat ditambahkan oleh super admin.</p>
   {{end}}
-  <form method="post" action="/logout"><button class="button button-outline" type="submit">Keluar dari akun</button></form>
+  <form method="post" action="/logout" hx-boost="false"><button class="button button-outline" type="submit">Keluar dari akun</button></form>
 </section>
 {{if .IsSuperAdmin}}
 <section class="card profile-info">
   <h2>Kelola petak pengguna</h2>
   {{if .AdminUsers}}
-  <form method="post" action="/admin/plots" class="plot-form">
+  <form method="post" action="/admin/plots" class="plot-form" hx-boost="false">
     <label>Email pengguna
       <select name="user_uid" required>
         {{range .AdminUsers}}<option value="{{.UID}}">{{.Name}} · {{.Email}}</option>{{end}}

@@ -21,7 +21,7 @@ Buka `http://127.0.0.1:18081`, lalu buat akun dari halaman **Daftar gratis**. Se
 - Halaman Riwayat mengambil maksimal 50 catatan per halaman di server menggunakan cursor Firebase; halaman berikut/sebelumnya tidak memuat seluruh riwayat.
 - Dashboard menampilkan grafik pembacaan tinggi air 24 jam dan lima aktivitas terakhir dari riwayat perangkat.
 - Dashboard dan Riwayat menerima pembaruan Firebase lewat WebSocket; nilai sensor, status koneksi/node/pompa, waktu pembaruan, grafik, dan aktivitas diperbarui tanpa memuat ulang halaman.
-- Navigasi Beranda, Riwayat, Perangkat, dan Profil.
+- Navigasi Beranda, Riwayat, Perangkat, dan Profil memakai HTMX 2.0.8 yang dilayani lokal agar perpindahan halaman tidak memuat ulang seluruh dokumen; formulir autentikasi dan kontrol perangkat tetap memakai alur submit yang sudah ada.
 - SQLite (`icare.db` secara default) menyimpan mirror lokal untuk sesi dan mendukung data lama; data profil/petak lama tidak otomatis dipindahkan. Lokasi file dapat diubah dengan `ICARE_DB_PATH`.
 - Tab Notifikasi dan Pengaturan pada sidebar adalah placeholder visual dengan efek hover.
 - Kontrol mode/pompa perangkat memakai node Firebase `desired`; kontrol relay hanya aktif pada mode manual dan setelah status pompa tersedia. Petak tanpa ID perangkat tidak memakai simulasi lokal.

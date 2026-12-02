@@ -3,7 +3,7 @@
 <h1>Selamat datang di iCare</h1>
 <p class="auth-subtitle">Pantau air sawah dan atur pompa dari satu aplikasi.</p>
 {{if .Error}}<div class="alert" role="alert">{{.Error}}</div>{{end}}
-<form method="post" action="/register" class="form-stack">
+<form method="post" action="/register" class="form-stack" hx-boost="false">
   <label for="name">Nama lengkap</label>
   <input id="name" name="name" type="text" autocomplete="name" placeholder="Nama Anda" required>
   <label for="register-email">Email</label>

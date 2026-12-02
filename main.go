@@ -129,7 +129,6 @@ type PageData struct {
 	LastUpdateMS           int64
 	LastUpdate             string
 	LastUpdateAgo          string
-	DeviceStale            bool
 	LoRaOnline             bool
 	SensorSeen             bool
 	PumpStatusAvailable    bool
@@ -1384,8 +1383,6 @@ func (a *App) loadDeviceData(ctx context.Context, data *PageData, historyDirecti
 		default:
 			data.LastUpdateAgo = fmt.Sprintf("%d jam lalu", int(age.Hours()))
 		}
-		// Gateway mengunggah berkala; tidak ada pembaruan >3 menit berarti gateway/ESP offline.
-		data.DeviceStale = age > 3*time.Minute
 	}
 	if snapshot.Pump != nil && snapshot.Pump.PumpOn != nil {
 		data.PumpOn = *snapshot.Pump.PumpOn

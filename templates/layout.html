@@ -8,8 +8,10 @@
   <title>{{.Title}} · iCare</title>
   <link rel="icon" type="image/png" href="/static/assets/icare-icon.png">
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js" defer></script>
 </head>
 <body class="{{if .IsAuth}}auth-page{{end}}" data-active="{{.Active}}">
+<div id="page-view" hx-boost="true" hx-target="#page-view" hx-select="#page-view" hx-swap="outerHTML">
 {{if .IsAuth}}
   <main class="auth-shell">
     <section class="auth-story" aria-label="Tentang iCare">
@@ -52,7 +54,7 @@
       </nav>
       <div class="sidebar-footer">
         <span class="demo-label"><span class="status-dot" data-realtime-dot></span><span data-realtime-status>{{if .FirebaseConnected}}Firebase terhubung{{else if .LinkedDeviceID}}Firebase offline{{else if .Petaks}}Perangkat belum ditautkan{{else}}Menunggu petak{{end}}</span></span>
-        <form method="post" action="/logout">
+        <form method="post" action="/logout" hx-boost="false">
           <button class="logout-button" type="submit">Keluar</button>
         </form>
       </div>
@@ -74,7 +76,8 @@
     {{end}}
   </nav>
 {{end}}
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js"></script>
+</div>
 </body>
 </html>
 {{end}}

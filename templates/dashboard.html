@@ -19,7 +19,6 @@
 {{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
 {{if .DeviceError}}<p class="alert" role="alert">{{.DeviceError}}</p>{{end}}
 <p class="alert" id="realtime-error" role="alert" hidden></p>
-<p class="alert" id="device-stale-alert" role="alert" {{if or (not .LinkedDeviceID) (not .DeviceStale)}}hidden{{end}}>Gateway belum mengirim data baru sejak <span class="last-update-ago">{{.LastUpdateAgo}}</span> (<span class="last-update-time">{{.LastUpdate}}</span>). Periksa daya dan koneksi internet ESP32.</p>
 <p class="plot-note">
   {{if .Petak}}
     {{range .Petaks}}{{if and (eq $.Petak .Name) (eq $.PetakOwnerUID .OwnerUID)}}{{if $.IsSuperAdmin}}Petak ini milik {{.OwnerName}}. {{end}}{{if .DeviceID}}Perangkat <code>{{.DeviceID}}</code> ditautkan ke petak ini.{{else}}Petak ini belum ditautkan ke perangkat Firebase.{{end}}{{end}}{{end}}
@@ -30,7 +29,7 @@
 </p>
 {{if .IsSuperAdmin}}<details class="card plot-management">
   <summary>Kelola petak dan perangkat</summary>
-  <form method="post" action="/plots" class="plot-form">
+  <form method="post" action="/plots" class="plot-form" hx-boost="false">
     <label>
       Nama petak
       <input name="name" value="{{.PlotName}}" placeholder="Contoh: Petak B" maxlength="50" required>
@@ -85,13 +84,13 @@
       {{end}}
     </div>
     <div class="pump-summary-controls">
-      <form method="post" action="/pump/mode" class="mode-switch" aria-label="Pilih mode pompa" {{if .LinkedDeviceID}}data-device-control="true"{{end}}>
+      <form method="post" action="/pump/mode" class="mode-switch" aria-label="Pilih mode pompa" hx-boost="false" {{if .LinkedDeviceID}}data-device-control="true"{{end}}>
         <input type="hidden" name="petak" value="{{.Petak}}">
         <input type="hidden" name="owner_uid" value="{{.PetakOwnerUID}}">
         <button type="submit" name="mode" value="auto" class="{{if eq .Mode "auto"}}selected{{end}}" aria-pressed="{{if eq .Mode "auto"}}true{{else}}false{{end}}" {{if and .LinkedDeviceID (not .DeviceControlAvailable)}}disabled{{end}}>Otomatis</button>
         <button type="submit" name="mode" value="manual" class="{{if eq .Mode "manual"}}selected{{end}}" aria-pressed="{{if eq .Mode "manual"}}true{{else}}false{{end}}" {{if and .LinkedDeviceID (not .DeviceControlAvailable)}}disabled{{end}}>Manual</button>
       </form>
-      <form method="post" action="/pump/toggle" class="pump-action-form" {{if .LinkedDeviceID}}data-device-control="true"{{end}}>
+      <form method="post" action="/pump/toggle" class="pump-action-form" hx-boost="false" {{if .LinkedDeviceID}}data-device-control="true"{{end}}>
         <input type="hidden" name="petak" value="{{.Petak}}">
         <input type="hidden" name="owner_uid" value="{{.PetakOwnerUID}}">
         <button id="pump-toggle-button" class="button {{if .PumpOn}}button-danger{{else}}button-primary{{end}} button-wide" type="submit" {{if and .LinkedDeviceID (or (not .DeviceControlAvailable) (ne .Mode "manual") (not .PumpStatusAvailable))}}disabled{{end}}>{{if .PumpOn}}Matikan pompa{{else}}Nyalakan pompa{{end}}</button>

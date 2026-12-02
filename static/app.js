@@ -1,5 +1,26 @@
 "use strict";
 
+(() => {
+if (typeof window.icarAppCleanup === "function") {
+  window.icarAppCleanup();
+}
+const appLifecycle = new AbortController();
+const appIntervals = [];
+let appSocket = null;
+let reconnectTimer = null;
+let appDisposed = false;
+window.icarAppCleanup = () => {
+  appDisposed = true;
+  appLifecycle.abort();
+  appIntervals.forEach((interval) => window.clearInterval(interval));
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer);
+  }
+  if (appSocket) {
+    appSocket.close();
+  }
+};
+
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement) || !form.matches(".pump-action-form, .mode-switch")) {
@@ -21,7 +42,7 @@ document.addEventListener("submit", (event) => {
   if (submitter instanceof HTMLButtonElement) {
     submitter.textContent = "Mengirim...";
   }
-});
+}, { signal: appLifecycle.signal });
 
 const appContent = document.getElementById("app-content");
 const realtimePath = appContent && appContent.dataset.deviceWs;
@@ -42,7 +63,22 @@ if (realtimePath) {
     latestState.sinyal_lora_dbm = Number(initialRSSI);
   }
   let latestUpdateMS = Number(appContent.dataset.lastUpdateMs || 0);
-  const chartStartMS = Number(appContent.dataset.chartStartMs) || Date.now() - 24 * 60 * 60 * 1000;
+  const chartDurationMS = 24 * 60 * 60 * 1000;
+  let chartStartMS = Number(appContent.dataset.chartStartMs) || Date.now() - chartDurationMS;
+  const chartPoints = [];
+  const initialChartLine = document.getElementById("water-chart-line");
+  if (initialChartLine) {
+    const initialPoints = (initialChartLine.getAttribute("points") || "").trim().split(/\s+/).filter(Boolean);
+    for (const point of initialPoints) {
+      const [x, y] = point.split(",").map(Number);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        chartPoints.push({
+          timestamp_ms: chartStartMS + x / 720 * chartDurationMS,
+          water_height_cm: (150 - y) / 140 * 100,
+        });
+      }
+    }
+  }
   let observedPumpMode = appContent.dataset.pumpMode || "";
   let observedPumpOn = null;
   let statusPumpOn = null;
@@ -107,6 +143,22 @@ if (realtimePath) {
     }
   }
 
+  function pumpCommandAcknowledged(command) {
+    return pumpStatusTimestamp > command.updatedAtMs &&
+      observedPumpMode === command.expectedMode &&
+      (typeof command.expectedPumpOn !== "boolean" || observedPumpOn === command.expectedPumpOn);
+  }
+
+  function finishPumpCommand() {
+    pendingControl = null;
+    document.querySelectorAll("[data-device-control='true']").forEach((form) => {
+      form.dataset.submitting = "false";
+      form.removeAttribute("aria-busy");
+    });
+    setControlStatus("Perangkat telah mengonfirmasi perintah.");
+    updatePumpControls();
+  }
+
   async function submitDeviceControl(form, submitter) {
     if (pendingControl || form.dataset.submitting === "true") {
       return;
@@ -129,9 +181,12 @@ if (realtimePath) {
       if (!response.ok) {
         throw new Error(result.error || "Perintah pompa gagal dikirim.");
       }
-      pendingControl = result;
-      pendingControl.startedAt = Date.now();
       appContent.dataset.desiredUpdatedAt = String(result.updatedAtMs);
+      if (pumpCommandAcknowledged(result)) {
+        finishPumpCommand();
+        return;
+      }
+      pendingControl = result;
       setControlStatus("Perintah terkirim. Menunggu konfirmasi status dari Firebase...");
       updatePumpControls();
     } catch (error) {
@@ -150,7 +205,7 @@ if (realtimePath) {
     }
     event.preventDefault();
     void submitDeviceControl(form, event.submitter);
-  });
+  }, { signal: appLifecycle.signal });
 
   function setText(id, value) {
     const element = document.getElementById(id);
@@ -224,7 +279,6 @@ if (realtimePath) {
     document.querySelectorAll(".last-update-time").forEach((element) => {
       element.textContent = formatUpdateTime(latestUpdateMS);
     });
-    setHidden("device-stale-alert", age > 180000);
   }
 
   function updateLastUpdateFromTelemetry() {
@@ -413,6 +467,31 @@ if (realtimePath) {
     }
     renderLatest(changedFields);
     updateLastUpdateFromTelemetry();
+    appendLatestTelemetryPoint(changedFields);
+  }
+
+  function appendLatestTelemetryPoint(changedFields) {
+    const chartFields = [
+      "sensor_terhubung",
+      "sensor_air_valid",
+      "data_air_terbaru",
+      "tinggi_air_sawah_cm",
+      "waktu_update_server",
+      "waktu_terima_epoch_ms",
+    ];
+    if (!chartFields.some((field) => changedFields.has(field))) {
+      return;
+    }
+    const height = latestState.tinggi_air_sawah_cm;
+    if (latestState.sensor_terhubung !== true || latestState.sensor_air_valid !== true ||
+        latestState.data_air_terbaru !== true || !Number.isFinite(height) || height < 0) {
+      return;
+    }
+    appendChartPoint({
+      timestamp_ms: Number(latestState.waktu_update_server || latestState.waktu_terima_epoch_ms || 0),
+      water_height_cm: height,
+      water_height_available: true,
+    });
   }
 
   function renderPumpFields(message) {
@@ -454,18 +533,8 @@ if (realtimePath) {
         desiredTimestamp > 0 && pumpStatusTimestamp > desiredTimestamp) {
       appContent.dataset.deviceControlAvailable = "true";
     }
-    if (pendingControl && pumpStatusTimestamp > pendingControl.updatedAtMs) {
-      const modeAcknowledged = observedPumpMode === pendingControl.expectedMode;
-      const pumpAcknowledged = typeof pendingControl.expectedPumpOn !== "boolean" ||
-        observedPumpOn === pendingControl.expectedPumpOn;
-      if (modeAcknowledged && pumpAcknowledged) {
-        pendingControl = null;
-        document.querySelectorAll("[data-device-control='true']").forEach((form) => {
-          form.dataset.submitting = "false";
-          form.removeAttribute("aria-busy");
-        });
-        setControlStatus("Perangkat telah mengonfirmasi perintah.");
-      }
+    if (pendingControl && pumpCommandAcknowledged(pendingControl)) {
+      finishPumpCommand();
     } else if (!pendingControl && fields.mode_operasi) {
       setControlStatus(observedPumpMode === "manual"
         ? "Mode manual: status relay mengikuti perintah dari aplikasi."
@@ -546,25 +615,78 @@ if (realtimePath) {
       return;
     }
     const timestamp = activity.timestamp_ms;
-    if (!Number.isFinite(timestamp) || timestamp < chartStartMS || timestamp > chartStartMS + 24 * 60 * 60 * 1000) {
+    if (!Number.isFinite(timestamp) || timestamp <= 0) {
       return;
     }
-    const x = Math.max(0, Math.min(720, ((timestamp - chartStartMS) / (24 * 60 * 60 * 1000)) * 720));
-    const value = Math.max(0, Math.min(100, activity.water_height_cm));
-    const y = 10 + 140 * (1 - value / 100);
-    const points = (line.getAttribute("points") || "").trim().split(/\s+/).filter(Boolean);
-    points.push(`${x.toFixed(1)},${y.toFixed(1)}`);
-    line.setAttribute("points", points.slice(-50).join(" "));
-    setHidden("chart-wrap", false);
-    setHidden("chart-labels", false);
-    setHidden("chart-empty-state", true);
-    setHidden("auto-threshold-note", false);
+    const existing = chartPoints.findIndex((point) => point.timestamp_ms === timestamp);
+    const point = { timestamp_ms: timestamp, water_height_cm: activity.water_height_cm };
+    if (existing >= 0) {
+      chartPoints[existing] = point;
+    } else {
+      chartPoints.push(point);
+    }
+    renderChart();
+  }
+
+  function renderChart() {
+    const line = document.getElementById("water-chart-line");
+    if (!line) {
+      return;
+    }
+    const now = Date.now();
+    chartStartMS = now - chartDurationMS;
+    for (let index = chartPoints.length - 1; index >= 0; index--) {
+      if (chartPoints[index].timestamp_ms < chartStartMS) {
+        chartPoints.splice(index, 1);
+      }
+    }
+    const visiblePoints = chartPoints
+      .filter((point) => point.timestamp_ms >= chartStartMS && point.timestamp_ms <= now)
+      .sort((left, right) => left.timestamp_ms - right.timestamp_ms);
+    const points = visiblePoints.map((point) => {
+      const x = ((point.timestamp_ms - chartStartMS) / chartDurationMS) * 720;
+      const value = Math.max(0, Math.min(100, point.water_height_cm));
+      const y = 10 + 140 * (1 - value / 100);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    if (points.length === 1) {
+      const [xText, yText] = points[0].split(",");
+      const x = Number(xText);
+      points.push(`${(x < 719 ? x + 1 : x - 1).toFixed(1)},${yText}`);
+    }
+    line.setAttribute("points", points.join(" "));
+    setHidden("chart-wrap", points.length === 0);
+    setHidden("chart-labels", points.length === 0);
+    setHidden("chart-empty-state", points.length > 0);
+    setHidden("auto-threshold-note", points.length === 0);
+    renderChartTimeLabels(now);
     updateAutoThresholds();
   }
 
+  function renderChartTimeLabels(now) {
+    const labels = document.querySelectorAll("#chart-labels span");
+    if (labels.length !== 5) {
+      return;
+    }
+    const formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Makassar",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    const start = now - chartDurationMS;
+    labels.forEach((label, index) => {
+      label.textContent = index === 4 ? "Sekarang" : formatter.format(new Date(start + index * 6 * 60 * 60 * 1000));
+    });
+  }
+
   function connect() {
+    if (appDisposed) {
+      return;
+    }
     const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(`${scheme}//${window.location.host}${realtimePath}`);
+    appSocket = socket;
     socket.addEventListener("open", () => {
       reconnectDelay = 1000;
       setRealtimeConnection(true);
@@ -598,15 +720,21 @@ if (realtimePath) {
       }
     });
     socket.addEventListener("close", () => {
+      if (appDisposed || appSocket !== socket) {
+        return;
+      }
       setRealtimeConnection(false);
-      window.setTimeout(connect, reconnectDelay);
+      reconnectTimer = window.setTimeout(connect, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 30000);
     });
     socket.addEventListener("error", () => socket.close());
   }
 
   renderLastUpdateAge();
-  window.setInterval(renderLastUpdateAge, 10000);
+  renderChart();
+  appIntervals.push(window.setInterval(renderLastUpdateAge, 10000));
+  appIntervals.push(window.setInterval(renderChart, 60000));
   setRealtimeConnection(false);
   connect();
 }
+})();

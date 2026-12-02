@@ -182,17 +182,35 @@ func (f *firebaseRTDB) getDevice(ctx context.Context, deviceID string) (deviceSn
 	if !validFirebaseKey(deviceID) {
 		return snapshot, errors.New("device ID is not a valid Realtime Database key")
 	}
-	if err := f.readDeviceBranch(ctx, deviceID, "data_terkini", nil, &snapshot.Latest); err != nil {
-		return snapshot, err
+	var waitGroup sync.WaitGroup
+	branchErrors := make(chan error, 3)
+	readBranch := func(branch string, target any, optional bool) {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			var err error
+			if optional {
+				_, err = f.readOptionalDeviceBranch(ctx, deviceID, branch, nil, target)
+			} else {
+				err = f.readDeviceBranch(ctx, deviceID, branch, nil, target)
+			}
+			if err != nil {
+				branchErrors <- err
+			}
+		}()
+	}
+	readBranch("data_terkini", &snapshot.Latest, false)
+	readBranch("status_pompa", &snapshot.Pump, false)
+	readBranch("desired", &snapshot.Desired, true)
+	waitGroup.Wait()
+	close(branchErrors)
+	for err := range branchErrors {
+		if err != nil {
+			return snapshot, err
+		}
 	}
 	if snapshot.Latest == nil {
 		return snapshot, errors.New("Firebase device data is missing data_terkini telemetry")
-	}
-	if err := f.readDeviceBranch(ctx, deviceID, "status_pompa", nil, &snapshot.Pump); err != nil {
-		return snapshot, err
-	}
-	if _, err := f.readOptionalDeviceBranch(ctx, deviceID, "desired", nil, &snapshot.Desired); err != nil {
-		return snapshot, err
 	}
 	if snapshot.Latest.DistanceCM != nil && !finite(*snapshot.Latest.DistanceCM) {
 		return snapshot, errors.New("Firebase device data contains a non-finite distance")
