@@ -1217,6 +1217,57 @@ tbody tr:last-child td {
   padding: 11px 13px;
 }
 
+.login-loading-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: var(--green);
+  color: #fff;
+}
+
+.login-loading-screen[hidden] {
+  display: none;
+}
+
+.login-loading-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+  padding: 24px;
+  text-align: center;
+}
+
+.login-loading-logo {
+  width: min(250px, 70vw);
+  height: auto;
+  border-radius: 4px;
+  background: #fff;
+  padding: 10px;
+}
+
+.login-loading-spinner {
+  width: 42px;
+  height: 42px;
+  border: 4px solid rgba(255, 255, 255, .35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: login-loading-spin .8s linear infinite;
+}
+
+.login-loading-content p {
+  margin: 0;
+  font-weight: 650;
+}
+
+@keyframes login-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (min-width: 1600px) {
   .sidebar {
     width: 290px;
@@ -1686,5 +1737,9 @@ tbody tr:last-child td {
   *::after {
     scroll-behavior: auto !important;
     transition-duration: .01ms !important;
+  }
+
+  .login-loading-spinner {
+    animation: none;
   }
 }

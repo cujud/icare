@@ -44,6 +44,22 @@ document.addEventListener("submit", (event) => {
   }
 }, { signal: appLifecycle.signal });
 
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || form.id !== "login-form" || !form.checkValidity()) {
+    return;
+  }
+  const loadingScreen = document.getElementById("login-loading-screen");
+  if (!loadingScreen) {
+    return;
+  }
+  loadingScreen.hidden = false;
+  const submitButton = form.querySelector('button[type="submit"]');
+  if (submitButton) {
+    submitButton.disabled = true;
+  }
+}, { signal: appLifecycle.signal });
+
 const appContent = document.getElementById("app-content");
 const realtimePath = appContent && appContent.dataset.deviceWs;
 if (realtimePath) {

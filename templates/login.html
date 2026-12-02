@@ -3,13 +3,20 @@
 <h1>Selamat datang di iCare</h1>
 <p class="auth-subtitle">Pantau air sawah dan atur pompa dari satu aplikasi.</p>
 {{if .Error}}<div class="alert" role="alert">{{.Error}}</div>{{end}}
-<form method="post" action="/login" class="form-stack" hx-boost="false">
+<form id="login-form" method="post" action="/login" class="form-stack" hx-boost="false">
   <label for="email">Email</label>
   <input id="email" name="email" type="email" autocomplete="email" placeholder="contoh@email.com" required>
   <div class="label-row"><label for="password">Kata sandi</label><span class="muted-small">Minimal 8 karakter</span></div>
   <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Masukkan kata sandi" required>
   <button class="button button-primary button-wide" type="submit">Masuk</button>
 </form>
+<div class="login-loading-screen" id="login-loading-screen" hidden>
+  <div class="login-loading-content" role="status" aria-live="polite">
+    <img class="login-loading-logo" src="/static/assets/icare-logo.png" alt="iCare">
+    <span class="login-loading-spinner" aria-hidden="true"></span>
+    <p>Sedang masuk ke iCare...</p>
+  </div>
+</div>
 <p class="auth-footnote">Belum punya akun? <a class="text-link" href="/register">Daftar gratis</a></p>
 <p class="auth-note">Akun dikelola secara lokal oleh aplikasi iCare.</p>
 {{end}}
