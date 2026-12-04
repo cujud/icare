@@ -1,5 +1,6 @@
 /.env
 /.env.example
+*firebase-adminsdk*.json
 icare.db
 icare.db-shm
 icare.db-wal
