@@ -1,0 +1,44 @@
+{{define "content"}}
+<header class="page-heading">
+  <div>
+    <p class="eyebrow">AKUN iCARE</p>
+    <h1>Ubah Profil</h1>
+    <p class="muted">Perbarui informasi yang ditampilkan pada akun Anda.</p>
+  </div>
+</header>
+{{if .ProfileNotice}}<p class="notice" role="status">{{.ProfileNotice}}</p>{{end}}
+{{if .ProfileError}}<p class="alert" role="alert">{{.ProfileError}}</p>{{end}}
+<section class="card profile-card profile-edit-card">
+  <div class="profile-avatar">{{if .HasProfilePicture}}<img src="/profile/picture" alt="Foto profil {{.UserName}}">{{else}}<span aria-hidden="true">{{.Initials}}</span>{{end}}</div>
+  <div class="profile-details"><h2>{{.UserName}}</h2><p class="muted">{{.UserEmail}}</p></div>
+</section>
+<section class="card profile-info">
+  <form method="post" action="/profile/edit" class="form-stack" hx-boost="false">
+    <label for="profile-name">Nama lengkap</label>
+    <input id="profile-name" name="name" maxlength="100" autocomplete="name" value="{{.ProfileName}}" required>
+    <label for="profile-phone">Nomor telepon</label>
+    <input id="profile-phone" name="phone" type="tel" maxlength="32" autocomplete="tel" value="{{.ProfilePhone}}" required>
+    <label for="profile-email">Email</label>
+    <input id="profile-email" type="email" value="{{.UserEmail}}" disabled>
+    <button class="button button-primary button-wide" type="submit">Simpan perubahan</button>
+  </form>
+  <div class="profile-edit-actions">
+    <a class="text-link" href="/profile">Batal</a>
+    <a class="text-link" href="/forgot-password">Ubah kata sandi</a>
+  </div>
+</section>
+<section class="card profile-info">
+  <h2>Foto profil</h2>
+  <p class="muted">Foto PNG atau JPEG, maksimal 5 MB.</p>
+  <form method="post" action="/profile/picture" enctype="multipart/form-data" hx-boost="false" class="profile-picture-form">
+    <label for="profile-picture-file">Pilih foto</label>
+    <input id="profile-picture-file" type="file" name="picture" accept="image/png,image/jpeg" required>
+    <button class="button button-outline" type="submit">Simpan foto</button>
+  </form>
+  {{if .HasProfilePicture}}
+  <form method="post" action="/profile/picture/delete" hx-boost="false" onsubmit="return confirm('Hapus foto profil?')">
+    <button class="button button-outline" type="submit">Hapus foto</button>
+  </form>
+  {{end}}
+</section>
+{{end}}

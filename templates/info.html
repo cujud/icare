@@ -1,0 +1,34 @@
+{{define "content"}}
+<header class="page-heading">
+  <div><p class="eyebrow">iCARE</p><h1>{{.Title}}</h1></div>
+  {{if not .IsAuth}}<a class="hero-profile" href="/profile" aria-label="Buka profil">{{if .HasProfilePicture}}<img src="/profile/picture" alt="Foto profil {{.UserName}}">{{else}}<span>{{.Initials}}</span>{{end}}</a>{{end}}
+</header>
+{{if eq .Active "Pengaturan"}}
+<section class="card profile-info">
+  <h2>Notifikasi status pompa</h2>
+  <p class="muted">Tampilkan pemberitahuan di browser saat status pompa berubah ketika dashboard terbuka.</p>
+  <label class="setting-toggle"><span>Notifikasi browser</span><input id="pump-notifications-toggle" type="checkbox"><span class="setting-toggle-track" aria-hidden="true"></span></label>
+  <p class="muted-small" id="notification-setting-status" role="status">Pengaturan disimpan pada browser ini.</p>
+</section>
+<section class="card profile-info"><h2>Privasi</h2><p class="muted">Preferensi notifikasi hanya disimpan pada browser yang sedang digunakan.</p><a class="text-link" href="/privacy">Baca Kebijakan Privasi</a></section>
+{{else if eq .Active "Pusat Bantuan"}}
+<section class="card profile-info">
+  <h2>Mulai menggunakan iCare</h2>
+  <ol class="help-list"><li>Masuk dengan akun yang sudah disetujui administrator.</li><li>Pilih petak untuk melihat tinggi air, debit, status pompa, dan grafik 24 jam.</li><li>Gunakan kontrol manual hanya saat perangkat online; mode otomatis mengikuti konfigurasi perangkat.</li><li>Halaman Riwayat menyediakan pencarian dan filter tanggal atas catatan yang dimuat.</li></ol>
+  <h2>Butuh bantuan?</h2><p class="muted">Hubungi administrator aplikasi di <a class="text-link" href="mailto:{{.SupportEmail}}">{{.SupportEmail}}</a>.</p>
+</section>
+{{else if eq .Active "Syarat & Ketentuan"}}
+<section class="card legal-copy">
+  <h2>Penggunaan layanan</h2><p>iCare menyediakan pemantauan dan kontrol irigasi berdasarkan data yang dikirim perangkat serta layanan Firebase yang dikonfigurasi oleh pengelola. Ketersediaan dan ketepatan data bergantung pada perangkat, jaringan, dan konfigurasi tersebut.</p>
+  <h2>Akun dan akses</h2><p>Pengguna wajib memberikan informasi akun yang benar, menjaga kerahasiaan kata sandi, dan menggunakan kontrol pompa dengan memperhatikan kondisi lapangan. Akun baru hanya dapat memakai dashboard setelah disetujui administrator.</p>
+  <h2>Perubahan layanan</h2><p>Pengelola dapat membatasi akses atau mengubah layanan untuk pemeliharaan dan keamanan. Layar ini menjelaskan aturan penggunaan dasar untuk prototipe iCare; tinjau kembali sebelum digunakan sebagai dokumen hukum resmi.</p>
+</section>
+{{else}}
+<section class="card legal-copy">
+  <h2>Data yang digunakan</h2><p>iCare menyimpan nama, email, nomor telepon, status persetujuan, petak, serta foto profil untuk mengelola akun. Foto profil disimpan pada basis data lokal server. Kata sandi dikelola oleh Firebase Authentication dan tidak disimpan di basis data profil iCare.</p>
+  <h2>Data perangkat</h2><p>Nilai sensor, status pompa, dan riwayat perangkat dibaca dari Firebase Realtime Database yang dikonfigurasi oleh pengelola. Data tersebut digunakan untuk menampilkan dashboard, grafik, kontrol, dan riwayat.</p>
+  <h2>Kontrol dan permintaan data</h2><p>Akses data profil dibatasi untuk pengguna yang berwenang. Hubungi administrator melalui kanal yang disediakan aplikasi untuk pertanyaan atau permintaan terkait akun. Retensi dan penghapusan data mengikuti konfigurasi Firebase dan server pengelola.</p>
+</section>
+{{end}}
+{{if .IsAuth}}<p class="auth-footnote"><a class="text-link" href="/register">Kembali ke pendaftaran</a> · <a class="text-link" href="/login">Masuk</a></p>{{else}}<p class="page-hint"><a class="text-link" href="/profile">Kembali ke profil</a></p>{{end}}
+{{end}}

@@ -1,27 +1,50 @@
 {{define "content"}}
 <div class="page-heading">
   <div>
-    <p class="eyebrow">MANAJEMEN USER &amp; PETAK</p>
-    <h1>Manajemen</h1>
-    <p class="muted">Kelola akun pengguna dan petak yang terhubung ke perangkat.</p>
+    <p class="eyebrow">{{if .IsSuperAdmin}}MANAJEMEN USER &amp; PETAK{{else}}PROFIL AKUN{{end}}</p>
+    <h1>{{if .IsSuperAdmin}}Manajemen{{else}}Profil{{end}}</h1>
+    <p class="muted">{{if .IsSuperAdmin}}Kelola akun pengguna dan petak yang terhubung ke perangkat.{{else}}Kelola informasi dan foto profil akun Anda.{{end}}</p>
   </div>
 </div>
+{{if .ProfileNotice}}<p class="notice" role="status">{{.ProfileNotice}}</p>{{end}}
+{{if .ProfileError}}<p class="alert" role="alert">{{.ProfileError}}</p>{{end}}
 <section class="card profile-card">
-  <div class="profile-avatar" aria-hidden="true">{{.Initials}}</div>
+  <div class="profile-avatar">{{if .HasProfilePicture}}<img src="/profile/picture" alt="Foto profil {{.UserName}}">{{else}}<span aria-hidden="true">{{.Initials}}</span>{{end}}</div>
   <div class="profile-details">
-    <p class="eyebrow">AKUN AKTIF</p>
+    <p class="eyebrow">{{if .IsSuperAdmin}}SUPER ADMIN{{else}}AKUN PETANI{{end}}</p>
     <h2>{{.UserName}}</h2>
     <p class="muted">{{.UserEmail}}</p>
   </div>
 </section>
 <section class="card profile-info">
-  <h2>Akses akun</h2>
-  {{if .IsSuperAdmin}}
-  <p class="muted">Anda login sebagai super admin dan dapat menambahkan petak untuk setiap pengguna.</p>
-  {{else}}
-  <p class="muted">Akun Anda adalah pengguna biasa. Petak dan perangkat hanya dapat ditambahkan oleh super admin.</p>
+  <h2>Akun</h2>
+  <a class="profile-menu-link" href="/profile/edit"><span aria-hidden="true">♙</span><strong>Edit Profil</strong></a>
+  <a class="profile-menu-link" href="/settings"><span aria-hidden="true">⚙</span><strong>Pengaturan</strong></a>
+</section>
+<section class="card profile-info">
+  <h2>Bantuan</h2>
+  <a class="profile-menu-link" href="/help"><span aria-hidden="true">?</span><strong>Pusat Bantuan</strong></a>
+  <a class="profile-menu-link" href="/terms"><span aria-hidden="true">◇</span><strong>Syarat &amp; Ketentuan</strong></a>
+  <a class="profile-menu-link" href="/privacy"><span aria-hidden="true">▤</span><strong>Kebijakan Privasi</strong></a>
+</section>
+<section class="card profile-info">
+  <h2>Foto profil</h2>
+  <p class="muted">Pilih foto PNG atau JPEG, maksimal 5 MB.</p>
+  <form method="post" action="/profile/picture" enctype="multipart/form-data" hx-boost="false" class="profile-picture-form">
+    <label for="profile-picture-file">Pilih foto</label>
+    <input id="profile-picture-file" type="file" name="picture" accept="image/png,image/jpeg" required>
+    <button class="button button-outline" type="submit">Simpan foto</button>
+  </form>
+  {{if .HasProfilePicture}}
+  <form method="post" action="/profile/picture/delete" hx-boost="false" onsubmit="return confirm('Hapus foto profil?')">
+    <button class="button button-outline" type="submit">Hapus foto</button>
+  </form>
   {{end}}
-  <form method="post" action="/logout" hx-boost="false"><button class="button button-outline" type="submit">Keluar dari akun</button></form>
+</section>
+<section class="card profile-info">
+  <h2>Akses akun</h2>
+  {{if .IsSuperAdmin}}<p class="muted">Anda masuk sebagai super admin.</p>{{else}}<p class="muted">Akun pengguna petani dengan akses sesuai petak yang ditautkan administrator.</p>{{end}}
+  <form method="post" action="/logout" hx-boost="false"><button class="button button-reject" type="submit">Keluar dari akun</button></form>
 </section>
 {{if .IsSuperAdmin}}
 <section class="card profile-info">

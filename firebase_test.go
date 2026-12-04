@@ -441,6 +441,48 @@ func TestFirebaseHistoryUsesFiftyRecordCursorPages(t *testing.T) {
 	}
 }
 
+func TestFirebaseChartHistoryLoadsMoreThanOnePageAcrossTheDay(t *testing.T) {
+	start := time.Now().Truncate(time.Millisecond).Add(-24 * time.Hour)
+	history := make(map[string]deviceEvent, 80)
+	for index := 0; index < 80; index++ {
+		height := float64(30 + index%40)
+		history[fmt.Sprintf("key-%03d", index)] = deviceEvent{
+			TimestampMS:   start.Add(time.Duration(index) * (24 * time.Hour / 79)).UnixMilli(),
+			WaterHeightCM: &height,
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("orderBy") != `"$key"` || query.Get("limitToLast") != strconv.Itoa(firebaseChartHistoryLimit) {
+			t.Errorf("Firebase chart-history query = %s, want ordered query limited to %d records", r.URL.RawQuery, firebaseChartHistoryLimit)
+		}
+		_ = json.NewEncoder(w).Encode(history)
+	}))
+	defer server.Close()
+
+	client := &firebaseRTDB{
+		databaseURL: server.URL,
+		authToken:   "token",
+		devicesPath: "devices",
+		httpClient:  server.Client(),
+	}
+	records, err := client.getDeviceChartHistory(context.Background(), "device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != len(history) {
+		t.Fatalf("chart history records = %d, want all %d records across the day", len(records), len(history))
+	}
+	events := make([]Activity, 0, len(records))
+	for _, record := range records {
+		events = append(events, activityFromDeviceEvent(record.Key, record.Event))
+	}
+	points := strings.Fields(makeDeviceChartPoints(events, start))
+	if len(points) != len(history) || !strings.HasPrefix(points[0], "0.0,") || !strings.HasPrefix(points[len(points)-1], "720.0,") {
+		t.Fatalf("chart points span = %q to %q (%d points), want the full 24-hour range with all records", points[0], points[len(points)-1], len(points))
+	}
+}
+
 func TestDeviceWebSocketStreamsAuthenticatedFirebaseUpdates(t *testing.T) {
 	firebaseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

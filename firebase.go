@@ -128,12 +128,23 @@ type firebaseUserPlot struct {
 }
 
 type firebaseUserProfile struct {
-	UID    string                      `json:"uid"`
-	Name   string                      `json:"name"`
-	Email  string                      `json:"email"`
-	Phone  string                      `json:"phone"`
-	Role   string                      `json:"role"`
-	Petaks map[string]firebaseUserPlot `json:"petaks,omitempty"`
+	UID            string                      `json:"uid"`
+	Name           string                      `json:"name"`
+	Email          string                      `json:"email"`
+	Phone          string                      `json:"phone"`
+	Role           string                      `json:"role"`
+	ApprovalStatus string                      `json:"approval_status,omitempty"`
+	CreatedAtMS    int64                       `json:"created_at_ms,omitempty"`
+	Petaks         map[string]firebaseUserPlot `json:"petaks,omitempty"`
+}
+
+type firebaseApprovalEvent struct {
+	UID         string `json:"uid"`
+	Name        string `json:"name"`
+	Email       string `json:"email"`
+	Status      string `json:"status"`
+	TimestampMS int64  `json:"timestamp_ms"`
+	Time        string `json:"-"`
 }
 
 func newFirebaseRTDBFromEnv() (*firebaseRTDB, error) {
@@ -336,6 +347,109 @@ func (f *firebaseRTDB) putUserProfile(ctx context.Context, profile firebaseUserP
 	return nil
 }
 
+func (f *firebaseRTDB) patchUserProfile(ctx context.Context, uid string, fields map[string]any) error {
+	if !f.canWrite() {
+		return errors.New("Firebase authenticated write credentials are required for user profiles")
+	}
+	if !validFirebaseKey(uid) || len(fields) == 0 {
+		return errors.New("Firebase user profile update is invalid")
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return fmt.Errorf("encode Firebase user profile update: %w", err)
+	}
+	request, err := f.newRequest(ctx, http.MethodPatch, f.userURL(uid), bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	client := f.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return errors.New("update Firebase user profile: network request failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return firebaseResponseError("update user profile", response)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	return nil
+}
+
+func (f *firebaseRTDB) addApprovalEvent(ctx context.Context, event firebaseApprovalEvent) error {
+	if !f.canWrite() {
+		return errors.New("Firebase authenticated write credentials are required for approval history")
+	}
+	if !validFirebaseKey(event.UID) || event.TimestampMS <= 0 ||
+		(event.Status != "approved" && event.Status != "rejected") {
+		return errors.New("Firebase approval event is invalid")
+	}
+	key := fmt.Sprintf("%013d_%s", event.TimestampMS, event.UID)
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("encode Firebase approval event: %w", err)
+	}
+	request, err := f.newRequest(ctx, http.MethodPut,
+		strings.TrimRight(f.databaseURL, "/")+"/approval_history/"+url.PathEscape(key)+".json",
+		bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	client := f.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return errors.New("write Firebase approval history: network request failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return firebaseResponseError("write approval history", response)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	return nil
+}
+
+func (f *firebaseRTDB) getApprovalHistory(ctx context.Context, limit int) ([]firebaseApprovalEvent, error) {
+	query := url.Values{
+		"orderBy":     {`"$key"`},
+		"limitToLast": {strconv.Itoa(limit)},
+	}
+	requestURL := strings.TrimRight(f.databaseURL, "/") + "/approval_history.json?" + query.Encode()
+	request, err := f.newRequest(ctx, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	client := f.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, errors.New("read Firebase approval history: network request failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, firebaseResponseError("read approval history", response)
+	}
+	var events map[string]firebaseApprovalEvent
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&events); err != nil {
+		return nil, fmt.Errorf("decode Firebase approval history: %w", err)
+	}
+	result := make([]firebaseApprovalEvent, 0, len(events))
+	for _, event := range events {
+		event.Time = time.UnixMilli(event.TimestampMS).In(time.FixedZone("WITA", 8*60*60)).Format("02/01/2006 15.04")
+		result = append(result, event)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].TimestampMS > result[j].TimestampMS
+	})
+	return result, nil
+}
+
 func (f *firebaseRTDB) putUserPlot(ctx context.Context, uid, name, deviceID string) error {
 	if !f.canWrite() {
 		return errors.New("Firebase authenticated write credentials are required for user plots")
@@ -399,6 +513,7 @@ func (f *firebaseRTDB) updateDeviceDesired(ctx context.Context, deviceID string,
 }
 
 const firebaseHistoryPageSize = 50
+const firebaseChartHistoryLimit = 1500
 
 type firebaseHistoryRecord struct {
 	Key   string
@@ -486,6 +601,34 @@ func (f *firebaseRTDB) getDeviceHistory(ctx context.Context, deviceID, direction
 	})
 	page.Records = records
 	return page, nil
+}
+
+func (f *firebaseRTDB) getDeviceChartHistory(ctx context.Context, deviceID string) ([]firebaseHistoryRecord, error) {
+	if !f.ready() {
+		return nil, errors.New("Firebase ID token or API key and refresh token are required")
+	}
+	if !validFirebaseKey(deviceID) {
+		return nil, errors.New("device ID is not a valid Realtime Database key")
+	}
+	query := url.Values{
+		"orderBy":     {`"$key"`},
+		"limitToLast": {strconv.Itoa(firebaseChartHistoryLimit)},
+	}
+	var history map[string]deviceEvent
+	if err := f.readDeviceBranch(ctx, deviceID, "riwayat", query, &history); err != nil {
+		return nil, err
+	}
+	records := make([]firebaseHistoryRecord, 0, len(history))
+	for key, event := range history {
+		records = append(records, firebaseHistoryRecord{Key: key, Event: event})
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].Event.TimestampMS == records[j].Event.TimestampMS {
+			return records[i].Key > records[j].Key
+		}
+		return records[i].Event.TimestampMS > records[j].Event.TimestampMS
+	})
+	return records, nil
 }
 
 func filterHistoryRecords(records []firebaseHistoryRecord, keep func(firebaseHistoryRecord) bool) []firebaseHistoryRecord {

@@ -13,17 +13,23 @@ Buka `http://127.0.0.1:18081`, lalu buat akun dari halaman **Daftar gratis**. Se
 ## Cakupan prototipe
 
 - Registrasi dan masuk akun email/kata sandi menggunakan Firebase Authentication; profil, peran, dan petak bersumber dari Firebase Realtime Database pada `/users/{uid}`.
-- Login Google sementara dinonaktifkan sampai dapat membuat akun Firebase Auth dan profil Realtime Database secara konsisten.
+- Akun yang baru mendaftar berstatus `pending` dan tidak mendapat sesi sampai super admin menyetujui; penolakan menghapus akun Firebase Auth dan mencatat status/riwayat keputusan.
+- Login Google, Apple, dan Facebook belum diaktifkan.
 - Satu super admin mengelola petak pengguna; akun user baru tidak dapat menambah atau mengubah petak.
+- Dashboard admin menampilkan statistik pendaftaran bulanan, jumlah pengguna/petak, antrean approval, dan riwayat keputusan.
 - Super admin dapat memantau dan mengontrol pompa pada semua petak yang sudah ditautkan ke akun pengguna; user biasa tetap hanya dapat mengakses petaknya sendiri.
-- Menu Manajemen dan Perangkat hanya tersedia untuk super admin. User biasa hanya mendapat Statistik, kontrol pompa pada dashboard, serta Riwayat.
+- Menu Admin, Manajemen, dan Perangkat hanya tersedia untuk super admin. User biasa mendapat Statistik, kontrol pompa pada dashboard, Riwayat, dan menu Profil.
+- Admin maupun user dapat mengunggah dan menghapus foto profil PNG/JPEG maksimal 5 MB; foto disimpan di SQLite dan hanya dapat diakses oleh pemilik akun.
+- Pengguna dapat mengubah nama dan nomor telepon. Reset kata sandi menggunakan kode email 6 digit melalui SMTP dan Firebase Admin.
+- Riwayat memiliki pencarian teks dan filter tanggal pada maksimal 1.500 catatan terbaru; tanpa filter, pagination cursor 50 data tetap digunakan.
+- Pengaturan notifikasi browser dapat menampilkan perubahan status pompa saat dashboard terbuka. Preferensi disimpan lokal di browser.
+- Profil memuat tautan Edit Profil, Pengaturan, Pusat Bantuan, Syarat & Ketentuan, dan Kebijakan Privasi.
 - Dashboard dan halaman Perangkat membaca status terbaru dari Firebase Realtime Database untuk petak yang memiliki ID perangkat.
 - Halaman Riwayat mengambil maksimal 50 catatan per halaman di server menggunakan cursor Firebase; halaman berikut/sebelumnya tidak memuat seluruh riwayat.
-- Dashboard menampilkan grafik pembacaan tinggi air 24 jam dan lima aktivitas terakhir dari riwayat perangkat.
+- Dashboard memuat hingga 1.500 catatan riwayat perangkat untuk grafik tinggi air 24 jam, serta menampilkan lima aktivitas terakhir.
 - Dashboard dan Riwayat menerima pembaruan Firebase lewat WebSocket; nilai sensor, status koneksi/node/pompa, waktu pembaruan, grafik, dan aktivitas diperbarui tanpa memuat ulang halaman.
 - Navigasi Beranda, Riwayat, Perangkat, dan Profil memakai HTMX 2.0.8 yang dilayani lokal agar perpindahan halaman tidak memuat ulang seluruh dokumen; formulir autentikasi dan kontrol perangkat tetap memakai alur submit yang sudah ada.
 - SQLite (`icare.db` secara default) menyimpan mirror lokal untuk sesi dan mendukung data lama; data profil/petak lama tidak otomatis dipindahkan. Lokasi file dapat diubah dengan `ICARE_DB_PATH`.
-- Tab Notifikasi dan Pengaturan pada sidebar adalah placeholder visual dengan efek hover.
 - Kontrol mode/pompa perangkat memakai node Firebase `desired`; kontrol relay hanya aktif pada mode manual dan setelah status pompa tersedia. Petak tanpa ID perangkat tidak memakai simulasi lokal.
 - Tombol dinonaktifkan selama perintah dikirim dan tetap menunggu konfirmasi terbaru dari `status_pompa` sebelum bisa digunakan kembali.
 - Tampilan responsif untuk desktop dan ponsel.
@@ -120,7 +126,7 @@ Jika memakai rules yang membatasi UID, jangan aktifkan mode anonim: isi `ICARE_F
 
 Super admin ditentukan oleh `ICARE_SUPER_ADMIN_EMAIL`; jika tidak disetel, defaultnya `web@icare.local`. Atur variabel ini ke email akun Firebase yang menjadi satu-satunya super admin. Akun baru dipasang sebagai `user` dan hanya super admin yang dapat menambah petak melalui halaman Profil.
 
-Profil dan petak disimpan di `/users/{uid}`. Gabungkan aturan berikut ke root Realtime Database Rules yang sudah ada; jangan mengganti aturan `devices` yang sekarang. Email akun server (`ICARE_FIREBASE_EMAIL`) harus sama dengan email super admin karena server memakai akun tersebut untuk membaca dan menulis profil:
+Profil dan petak disimpan di `/users/{uid}`. Approval dicatat di `/approval_history`. Gabungkan aturan berikut ke root Realtime Database Rules yang sudah ada; jangan mengganti aturan `devices` yang sekarang. Email akun server (`ICARE_FIREBASE_EMAIL`) harus sama dengan email super admin karena server memakai akun tersebut untuk membaca dan menulis profil:
 
 ```json
 {
@@ -128,6 +134,8 @@ Profil dan petak disimpan di `/users/{uid}`. Gabungkan aturan berikut ke root Re
   "email": "user@example.com",
   "phone": "08xxxxxxxxxx",
   "role": "user",
+  "approval_status": "pending",
+  "created_at_ms": 1795079698126,
   "petaks": {
     "Petak A": {
       "device_id": "ESP32_Gateway"
@@ -145,10 +153,38 @@ Password hanya disimpan oleh Firebase Authentication dan tidak ditulis ke Realti
   "$uid": {
     ".read": "auth != null && auth.uid === $uid"
   }
+},
+"approval_history": {
+  ".read": "auth != null && auth.token.email === 'web@icare.local'",
+  ".write": "auth != null && auth.token.email === 'web@icare.local'"
 }
 ```
 
-Ganti `web@icare.local` jika `ICARE_SUPER_ADMIN_EMAIL` diubah. Dengan aturan ini, akun hanya dapat membaca profilnya sendiri; penulisan profil dan petak dilakukan oleh backend yang masuk menggunakan akun super admin. Petak lama yang masih ada di SQLite tidak otomatis dipindah atau dihapus.
+Ganti `web@icare.local` jika `ICARE_SUPER_ADMIN_EMAIL` diubah. Dengan aturan ini, akun hanya dapat membaca profilnya sendiri; penulisan profil/petak dan riwayat persetujuan dilakukan oleh backend yang masuk menggunakan akun super admin. Petak lama yang masih ada di SQLite tidak otomatis dipindah atau dihapus.
+
+### Persetujuan akun dan reset kata sandi
+
+Fitur menolak akun dan reset kata sandi membutuhkan Firebase service-account JSON dengan izin Firebase Authentication Admin. Simpan file tersebut di server di luar repository, batasi izin file, lalu setel path-nya:
+
+```dotenv
+ICARE_FIREBASE_ADMIN_CREDENTIALS_FILE=C:\secure\icare-firebase-admin.json
+```
+
+Jangan commit atau mengirim service-account key melalui chat. Service account harus berasal dari project yang sama dengan Firebase Authentication pengguna.
+
+Untuk mengirim kode reset, atur SMTP STARTTLS (umumnya port 587):
+
+```dotenv
+ICARE_SMTP_HOST=smtp.example.com
+ICARE_SMTP_PORT=587
+ICARE_SMTP_USERNAME=<akun-smtp>
+ICARE_SMTP_PASSWORD=<kata-sandi-atau-app-password>
+ICARE_SMTP_FROM=iCare <no-reply@example.com>
+```
+
+Jika SMTP tidak mendukung STARTTLS, pengiriman ditolak. Kode berlaku 10 menit, dibatasi lima percobaan, dan permintaan ulang memiliki jeda satu menit. Kode disimpan sebagai hash bersalt di SQLite dan dikonsumsi setelah Firebase mengubah kata sandi. Tanpa konfigurasi Firebase Admin/SMTP, halaman reset menjelaskan layanan mana yang belum siap.
+
+Atur `ICARE_SUPER_ADMIN_EMAIL` dan aturan Realtime Database sesuai akun admin Anda. Isi Syarat & Ketentuan/Kebijakan Privasi saat ini merupakan ringkasan operasional prototipe; tinjau dan sesuaikan sebelum dijadikan dokumen hukum resmi.
 
 Setiap akun baru perlu mendapat petak dari super admin dengan ID perangkat Firebase yang benar. Jika belum ada petak/perangkat, dashboard menampilkan status menunggu dan tidak menampilkan fixture sensor seolah-olah data realtime.
 

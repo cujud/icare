@@ -7,15 +7,25 @@
   </div>
   <div class="hero-actions">
     <span class="hero-connection"><span class="status-dot" data-realtime-dot></span><span data-realtime-status>{{if .FirebaseConnected}}Realtime aktif{{else if .LinkedDeviceID}}Firebase offline{{else}}Menunggu petak perangkat{{end}}</span></span>
-    {{if .IsSuperAdmin}}<a class="hero-profile" href="/profile" aria-label="Buka manajemen"><span>{{.Initials}}</span></a>{{else}}<span class="hero-profile" aria-label="Akun {{.UserName}}"><span>{{.Initials}}</span></span>{{end}}
+    <a class="hero-profile" href="/profile" aria-label="Buka profil">{{if .HasProfilePicture}}<img src="/profile/picture" alt="Foto profil {{.UserName}}">{{else}}<span>{{.Initials}}</span>{{end}}</a>
   </div>
 </header>
 {{if .DeviceError}}<p class="alert" role="alert">{{.DeviceError}}</p>{{end}}
 <section class="card activity-card page-card">
   <div class="section-heading">
     <h2>Pembacaan terbaru</h2>
-    <span class="muted">Halaman {{.HistoryPage}} · {{len .Events}} dari maks. {{.HistoryPageSize}} data</span>
+    <span class="muted">{{if .HistoryFiltered}}{{len .Events}} hasil dari maks. {{.HistoryPageSize}} catatan terbaru{{else}}Halaman {{.HistoryPage}} · {{len .Events}} dari maks. {{.HistoryPageSize}} data{{end}}</span>
   </div>
+  <form method="get" action="/history" class="history-filter" hx-boost="false">
+    <input type="hidden" name="petak" value="{{.Petak}}">
+    <input type="hidden" name="owner_uid" value="{{.PetakOwnerUID}}">
+    <label for="history-search">Cari riwayat</label>
+    <input id="history-search" name="q" type="search" maxlength="100" value="{{.HistorySearch}}" placeholder="Pompa, mode, tinggi air...">
+    <label for="history-date">Tanggal</label>
+    <input id="history-date" name="date" type="date" value="{{.HistoryDate}}">
+    <button class="button button-primary" type="submit">Cari</button>
+    {{if .HistoryFiltered}}<a class="button button-outline" href="/history?petak={{urlquery .Petak}}&amp;owner_uid={{urlquery .PetakOwnerUID}}">Hapus filter</a>{{end}}
+  </form>
   {{if .Events}}
   <div class="table-scroll">
     <table class="history-table">
@@ -24,9 +34,9 @@
     </table>
   </div>
   {{else}}
-    <p class="empty-state">{{if .FirebaseConnected}}Belum ada riwayat perangkat.{{else if .LinkedDeviceID}}Riwayat tidak tersedia selama perangkat belum terhubung.{{else}}Riwayat akan tersedia setelah super admin menautkan petak ke perangkat.{{end}}</p>
+    <p class="empty-state">{{if .HistoryFiltered}}Tidak ada catatan yang cocok dengan pencarian atau tanggal tersebut.{{else if .FirebaseConnected}}Belum ada riwayat perangkat.{{else if .LinkedDeviceID}}Riwayat tidak tersedia selama perangkat belum terhubung.{{else}}Riwayat akan tersedia setelah super admin menautkan petak ke perangkat.{{end}}</p>
   {{end}}
-  {{if gt (len .HistoryPageLinks) 1}}
+  {{if and (not .HistoryFiltered) (gt (len .HistoryPageLinks) 1)}}
   <nav class="history-pagination" aria-label="Navigasi halaman riwayat">
     {{range .HistoryPageLinks}}
       {{if eq .Number $.HistoryPage}}
@@ -38,5 +48,5 @@
   </nav>
   {{end}}
 </section>
-<p class="demo-hint page-hint">{{if .FirebaseConnected}}Maksimal 50 catatan dimuat per halaman langsung dari <code>devices/{{.LinkedDeviceID}}/riwayat</code>.{{else if .LinkedDeviceID}}Riwayat sensor dibaca dari Firebase setelah koneksi pulih.{{else}}Data riwayat belum tersedia karena akun ini belum memiliki petak perangkat.{{end}}</p>
+<p class="demo-hint page-hint">{{if .HistoryFiltered}}Filter mencari di maksimal 1.500 catatan terbaru dari <code>devices/{{.LinkedDeviceID}}/riwayat</code>.{{else if .FirebaseConnected}}Maksimal 50 catatan dimuat per halaman langsung dari <code>devices/{{.LinkedDeviceID}}/riwayat</code>.{{else if .LinkedDeviceID}}Riwayat sensor dibaca dari Firebase setelah koneksi pulih.{{else}}Data riwayat belum tersedia karena akun ini belum memiliki petak perangkat.{{end}}</p>
 {{end}}

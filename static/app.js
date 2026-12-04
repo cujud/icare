@@ -21,6 +21,100 @@ window.icarAppCleanup = () => {
   }
 };
 
+const notificationToggle = document.getElementById("pump-notifications-toggle");
+const notificationSettingStatus = document.getElementById("notification-setting-status");
+if (notificationToggle) {
+  try {
+    notificationToggle.checked = window.localStorage.getItem("icare-pump-notifications") === "enabled";
+  } catch {
+    notificationToggle.checked = false;
+    if (notificationSettingStatus) {
+      notificationSettingStatus.textContent = "Penyimpanan preferensi browser tidak tersedia.";
+    }
+  }
+  notificationToggle.addEventListener("change", async () => {
+    if (notificationToggle.checked && !("Notification" in window)) {
+      notificationToggle.checked = false;
+      if (notificationSettingStatus) {
+        notificationSettingStatus.textContent = "Browser ini tidak mendukung notifikasi.";
+      }
+      return;
+    }
+    if (notificationToggle.checked && Notification.permission !== "granted") {
+      let permission;
+      try {
+        permission = await Notification.requestPermission();
+      } catch {
+        permission = "denied";
+      }
+      if (permission !== "granted") {
+        notificationToggle.checked = false;
+        if (notificationSettingStatus) {
+          notificationSettingStatus.textContent = "Izin notifikasi browser tidak diberikan.";
+        }
+        return;
+      }
+    }
+    try {
+      window.localStorage.setItem("icare-pump-notifications", notificationToggle.checked ? "enabled" : "disabled");
+      if (notificationSettingStatus) {
+        notificationSettingStatus.textContent = notificationToggle.checked
+          ? "Notifikasi status pompa aktif di browser ini."
+          : "Notifikasi status pompa dinonaktifkan.";
+      }
+    } catch {
+      notificationToggle.checked = false;
+      if (notificationSettingStatus) {
+        notificationSettingStatus.textContent = "Preferensi tidak dapat disimpan pada browser ini.";
+      }
+    }
+  }, { signal: appLifecycle.signal });
+}
+
+const otpFields = [...document.querySelectorAll(".otp-digit")];
+const otpValue = document.getElementById("reset-code");
+if (otpFields.length && otpValue) {
+  const syncOtpValue = () => {
+    otpValue.value = otpFields.map((field) => field.value).join("");
+  };
+  otpFields.forEach((field, index) => {
+    field.addEventListener("input", () => {
+      const digits = field.value.replace(/\D/g, "");
+      field.value = digits.slice(0, 1);
+      if (digits.length > 1) {
+        digits.slice(1).split("").forEach((digit, offset) => {
+          if (otpFields[index + offset + 1]) {
+            otpFields[index + offset + 1].value = digit;
+          }
+        });
+      }
+      syncOtpValue();
+      if (field.value && otpFields[index + 1]) {
+        otpFields[index + 1].focus();
+      }
+    }, { signal: appLifecycle.signal });
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Backspace" && !field.value && otpFields[index - 1]) {
+        otpFields[index - 1].focus();
+      }
+    }, { signal: appLifecycle.signal });
+    field.addEventListener("paste", (event) => {
+      const pasted = event.clipboardData?.getData("text").replace(/\D/g, "").slice(0, otpFields.length);
+      if (!pasted) {
+        return;
+      }
+      event.preventDefault();
+      pasted.split("").forEach((digit, offset) => {
+        if (otpFields[offset]) {
+          otpFields[offset].value = digit;
+        }
+      });
+      syncOtpValue();
+      otpFields[Math.min(pasted.length, otpFields.length) - 1].focus();
+    }, { signal: appLifecycle.signal });
+  });
+}
+
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement) || !form.matches(".pump-action-form, .mode-switch")) {
@@ -98,6 +192,7 @@ if (realtimePath) {
   let observedPumpMode = appContent.dataset.pumpMode || "";
   let observedPumpOn = null;
   let statusPumpOn = null;
+  let notifiedPumpState = null;
   let pendingControl = null;
   let pumpStatusTimestamp = 0;
   let autoOffDistance = Number.NaN;
@@ -114,6 +209,32 @@ if (realtimePath) {
   if (initialPumpState && initialPumpState.textContent.trim() !== "—") {
     observedPumpOn = initialPumpState.textContent.trim() === "AKTIF";
     statusPumpOn = observedPumpOn;
+    notifiedPumpState = observedPumpOn;
+  }
+
+  function notifyPumpStateChanged(pumpOn) {
+    if (notifiedPumpState === null) {
+      notifiedPumpState = pumpOn;
+      return;
+    }
+    if (notifiedPumpState === pumpOn) {
+      return;
+    }
+    notifiedPumpState = pumpOn;
+    try {
+      if (window.localStorage.getItem("icare-pump-notifications") === "enabled" &&
+          "Notification" in window && Notification.permission === "granted") {
+        new Notification("Status pompa iCare", {
+          body: pumpOn ? "Pompa menyala." : "Pompa mati.",
+          icon: "/static/assets/icare-icon.png",
+        });
+      }
+    } catch {
+      const status = document.getElementById("notification-setting-status");
+      if (status) {
+        status.textContent = "Notifikasi gagal ditampilkan oleh browser.";
+      }
+    }
   }
 
   function setControlsDisabled(disabled) {
@@ -474,12 +595,21 @@ if (realtimePath) {
     }
     const path = (message.path || "/").split("/").filter(Boolean);
     const changedFields = new Set();
+    const previousPumpOn = typeof latestState.pompa_menyala === "boolean"
+      ? latestState.pompa_menyala
+      : observedPumpOn;
     if (path.length === 0 && update && typeof update === "object" && !Array.isArray(update)) {
       Object.assign(latestState, update);
       Object.keys(update).forEach((field) => changedFields.add(field));
     } else if (path.length === 1) {
       latestState[path[0]] = update;
       changedFields.add(path[0]);
+    }
+    if (typeof latestState.pompa_menyala === "boolean" &&
+        changedFields.has("pompa_menyala") && latestState.pompa_menyala !== previousPumpOn) {
+      notifyPumpStateChanged(latestState.pompa_menyala);
+      statusPumpOn = latestState.pompa_menyala;
+      observedPumpOn = latestState.pompa_menyala;
     }
     renderLatest(changedFields);
     updateLastUpdateFromTelemetry();
@@ -526,6 +656,7 @@ if (realtimePath) {
     }
     Object.assign(latestState, fields);
     if (typeof fields.pompa_menyala === "boolean") {
+      notifyPumpStateChanged(fields.pompa_menyala);
       statusPumpOn = fields.pompa_menyala;
       observedPumpOn = fields.pompa_menyala;
       appContent.dataset.pumpStatusAvailable = "true";

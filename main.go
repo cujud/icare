@@ -15,6 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
 	"io/fs"
 	"log"
 	"math"
@@ -38,9 +42,10 @@ import (
 var assets embed.FS
 
 const (
-	sessionCookieName = "icare_session"
-	sessionDuration   = 12 * time.Hour
-	passwordRounds    = 120_000
+	sessionCookieName      = "icare_session"
+	sessionDuration        = 12 * time.Hour
+	passwordRounds         = 120_000
+	profilePictureMaxBytes = 5 << 20
 )
 
 var errFirebasePlotExists = errors.New("Firebase plot already exists")
@@ -55,12 +60,65 @@ type User struct {
 	FirebaseUID  string
 }
 
+func normalizedApprovalStatus(status string) string {
+	switch status {
+	case "pending", "rejected":
+		return status
+	default:
+		return "approved"
+	}
+}
+
+func formatRelativeAgo(timestampMS int64) string {
+	if timestampMS <= 0 {
+		return "Tanggal daftar tidak tersedia"
+	}
+	age := time.Since(time.UnixMilli(timestampMS))
+	switch {
+	case age < time.Minute:
+		return "Baru saja"
+	case age < time.Hour:
+		return fmt.Sprintf("%d menit yang lalu", int(age.Minutes()))
+	case age < 24*time.Hour:
+		return fmt.Sprintf("%d jam yang lalu", int(age.Hours()))
+	case age < 48*time.Hour:
+		return "Kemarin"
+	default:
+		return time.UnixMilli(timestampMS).In(time.FixedZone("WITA", 8*60*60)).Format("02 Januari 2006")
+	}
+}
+
+func monthlyBarHeights(counts []int) []int {
+	heights := make([]int, len(counts))
+	maximum := 0
+	for _, count := range counts {
+		if count > maximum {
+			maximum = count
+		}
+	}
+	if maximum == 0 {
+		return heights
+	}
+	for index, count := range counts {
+		if count > 0 {
+			heights[index] = count * 100 / maximum
+			if heights[index] == 0 {
+				heights[index] = 4
+			}
+		}
+	}
+	return heights
+}
+
 type AdminUser struct {
-	UID   string
-	Email string
-	Name  string
-	Phone string
-	Role  string
+	UID            string
+	Email          string
+	Name           string
+	Phone          string
+	Role           string
+	ApprovalStatus string
+	CreatedAtMS    int64
+	PetakCount     int
 }
 
 type Session struct {
@@ -148,9 +206,35 @@ type PageData struct {
 	PlotName               string
 	IsAuth                 bool
 	Error                  string
+	LoginNotice            string
 	UserName               string
 	UserEmail              string
 	Initials               string
+	HasProfilePicture      bool
+	ProfileNotice          string
+	ProfileError           string
+	ProfileName            string
+	ProfilePhone           string
+	SupportEmail           string
+	AdminNotice            string
+	AdminError             string
+	ResetEmail             string
+	ResetStep              bool
+	ResetNotice            string
+	ResetError             string
+	ApprovalNotice         string
+	AdminPendingUsers      []AdminUser
+	AdminApprovalHistory   []firebaseApprovalEvent
+	AdminMonthCounts       []int
+	AdminMonthHeights      []int
+	AdminMonthLabels       []string
+	AdminYear              int
+	AdminTotalUsers        int
+	AdminTotalPetaks       int
+	AdminPendingCount      int
+	HistorySearch          string
+	HistoryDate            string
+	HistoryFiltered        bool
 	Today                  string
 	WaterLevel             float64
 	FlowRate               float64
@@ -174,17 +258,19 @@ type PageData struct {
 }
 
 type App struct {
-	mux           *http.ServeMux
-	templates     map[string]*template.Template
-	mu            sync.Mutex
-	sessions      map[string]Session
-	googleOAuth   *googleOAuthConfig
-	googleStates  map[string]googleOAuthState
-	db            *sql.DB
-	state         IrrigationState
-	firebase      *firebaseRTDB
-	userFirebase  *firebaseRTDB
-	pumpCommandMu sync.Mutex
+	mux            *http.ServeMux
+	templates      map[string]*template.Template
+	mu             sync.Mutex
+	sessions       map[string]Session
+	googleOAuth    *googleOAuthConfig
+	googleStates   map[string]googleOAuthState
+	db             *sql.DB
+	state          IrrigationState
+	firebase       *firebaseRTDB
+	userFirebase   *firebaseRTDB
+	firebaseAdmin  *firebaseAdmin
+	otpEmailSender func(context.Context, string, string) error
+	pumpCommandMu  sync.Mutex
 	// defaultDeviceID dipakai untuk petak yang belum punya ID perangkat sendiri
 	// (ICARE_DEFAULT_DEVICE_ID), sehingga dashboard tidak jatuh ke data demo.
 	defaultDeviceID string
@@ -231,6 +317,10 @@ func newAppWithDBAndFirebase(db *sql.DB, firebase *firebaseRTDB) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load static assets: %w", err)
 	}
+	firebaseAdminClient, err := newFirebaseAdminFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	superAdminEmail := normalizeEmail(os.Getenv("ICARE_SUPER_ADMIN_EMAIL"))
 	if superAdminEmail == "" {
 		superAdminEmail = "web@icare.local"
@@ -247,6 +337,8 @@ func newAppWithDBAndFirebase(db *sql.DB, firebase *firebaseRTDB) (*App, error) {
 		db:              db,
 		firebase:        firebase,
 		userFirebase:    firebase,
+		firebaseAdmin:   firebaseAdminClient,
+		otpEmailSender:  sendPasswordResetCodeEmail,
 		defaultDeviceID: strings.TrimSpace(os.Getenv("ICARE_DEFAULT_DEVICE_ID")),
 		superAdminEmail: superAdminEmail,
 		state: IrrigationState{
@@ -264,15 +356,22 @@ func newAppWithDBAndFirebase(db *sql.DB, firebase *firebaseRTDB) (*App, error) {
 	}
 
 	pageFiles := map[string]string{
-		"dashboard": "dashboard.html",
-		"login":     "login.html",
-		"register":  "register.html",
-		"history":   "history.html",
-		"devices":   "devices.html",
-		"profile":   "profile.html",
+		"dashboard":       "dashboard.html",
+		"login":           "login.html",
+		"register":        "register.html",
+		"history":         "history.html",
+		"devices":         "devices.html",
+		"profile":         "profile.html",
+		"profile_edit":    "profile_edit.html",
+		"admin":           "admin.html",
+		"forgot_password": "forgot_password.html",
+		"pending":         "pending.html",
+		"info":            "info.html",
 	}
 	for name, file := range pageFiles {
-		tmpl, err := template.ParseFS(assets, "templates/layout.html", "templates/"+file)
+		tmpl, err := template.New(name).Funcs(template.FuncMap{
+			"formatAgo": formatRelativeAgo,
+		}).ParseFS(assets, "templates/layout.html", "templates/"+file)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s template: %w", name, err)
 		}
@@ -286,10 +385,25 @@ func newAppWithDBAndFirebase(db *sql.DB, firebase *firebaseRTDB) (*App, error) {
 	app.mux.HandleFunc("POST /login", app.login)
 	app.mux.HandleFunc("GET /register", app.registerPage)
 	app.mux.HandleFunc("POST /register", app.register)
+	app.mux.HandleFunc("GET /forgot-password", app.forgotPasswordPage)
+	app.mux.HandleFunc("POST /forgot-password", app.requestPasswordReset)
+	app.mux.HandleFunc("POST /password-reset", app.resetPassword)
+	app.mux.HandleFunc("GET /account-pending", app.pendingPage)
 	app.mux.HandleFunc("POST /logout", app.logout)
+	app.mux.HandleFunc("GET /profile/picture", app.profilePicture)
+	app.mux.HandleFunc("POST /profile/picture", app.uploadProfilePicture)
+	app.mux.HandleFunc("POST /profile/picture/delete", app.deleteProfilePicture)
 	app.mux.HandleFunc("GET /history", app.history)
 	app.mux.HandleFunc("GET /devices", app.devices)
 	app.mux.HandleFunc("GET /profile", app.profile)
+	app.mux.HandleFunc("GET /profile/edit", app.editProfilePage)
+	app.mux.HandleFunc("POST /profile/edit", app.updateProfile)
+	app.mux.HandleFunc("GET /settings", app.settings)
+	app.mux.HandleFunc("GET /help", app.help)
+	app.mux.HandleFunc("GET /terms", app.terms)
+	app.mux.HandleFunc("GET /privacy", app.privacy)
+	app.mux.HandleFunc("GET /admin", app.adminDashboard)
+	app.mux.HandleFunc("POST /admin/approval", app.updateApproval)
 	app.mux.HandleFunc("POST /plots", app.addPlot)
 	app.mux.HandleFunc("POST /admin/plots", app.adminAddPlot)
 	app.mux.HandleFunc("POST /pump/mode", app.setPumpMode)
@@ -309,6 +423,8 @@ CREATE TABLE IF NOT EXISTS users (
 	password_hash BLOB NOT NULL,
 	role TEXT NOT NULL DEFAULT 'user',
 	firebase_uid TEXT NOT NULL DEFAULT '',
+	profile_picture BLOB,
+	profile_picture_mime TEXT,
 	created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS petaks (
@@ -318,6 +434,15 @@ CREATE TABLE IF NOT EXISTS petaks (
 	device_id TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	UNIQUE(user_email, name)
+);
+CREATE TABLE IF NOT EXISTS password_reset_codes (
+	email TEXT PRIMARY KEY,
+	firebase_uid TEXT NOT NULL,
+	code_salt BLOB NOT NULL,
+	code_hash BLOB NOT NULL,
+	expires_at_ms INTEGER NOT NULL,
+	issued_at_ms INTEGER NOT NULL,
+	attempts INTEGER NOT NULL DEFAULT 0
 );
 `
 	if _, err := db.Exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"); err != nil {
@@ -332,6 +457,8 @@ CREATE TABLE IF NOT EXISTS petaks (
 	}{
 		{name: "role", sql: "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'"},
 		{name: "firebase_uid", sql: "ALTER TABLE users ADD COLUMN firebase_uid TEXT NOT NULL DEFAULT ''"},
+		{name: "profile_picture", sql: "ALTER TABLE users ADD COLUMN profile_picture BLOB"},
+		{name: "profile_picture_mime", sql: "ALTER TABLE users ADD COLUMN profile_picture_mime TEXT"},
 	} {
 		var count int
 		if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = ?", column.name).Scan(&count); err != nil {
@@ -547,7 +674,11 @@ func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	a.render(w, "login", PageData{Title: "Masuk", IsAuth: true})
+	data := PageData{Title: "Masuk", IsAuth: true}
+	if r.URL.Query().Get("updated") == "true" {
+		data.LoginNotice = "Kata sandi berhasil diubah. Silakan masuk kembali."
+	}
+	a.render(w, "login", data)
 }
 
 func (a *App) login(w http.ResponseWriter, r *http.Request) {
@@ -580,11 +711,13 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		profile = firebaseUserProfile{
-			UID:    auth.LocalID,
-			Name:   strings.SplitN(auth.Email, "@", 2)[0],
-			Email:  auth.Email,
-			Role:   "user",
-			Petaks: make(map[string]firebaseUserPlot),
+			UID:            auth.LocalID,
+			Name:           strings.SplitN(auth.Email, "@", 2)[0],
+			Email:          auth.Email,
+			Role:           "user",
+			ApprovalStatus: "pending",
+			CreatedAtMS:    time.Now().UnixMilli(),
+			Petaks:         make(map[string]firebaseUserPlot),
 		}
 	}
 	needsProfileWrite := !found
@@ -608,12 +741,35 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		profile.Petaks = make(map[string]firebaseUserPlot)
 		needsProfileWrite = true
 	}
+	if profile.ApprovalStatus == "" {
+		profile.ApprovalStatus = "approved"
+		needsProfileWrite = true
+	}
+	if profile.ApprovalStatus != "approved" && profile.ApprovalStatus != "pending" && profile.ApprovalStatus != "rejected" {
+		log.Printf("Firebase profile %q has invalid approval status %q", auth.LocalID, profile.ApprovalStatus)
+		http.Error(w, "Status persetujuan akun tidak valid. Hubungi administrator.", http.StatusBadGateway)
+		return
+	}
+	if auth.Email == a.superAdminEmail {
+		if profile.ApprovalStatus != "approved" {
+			profile.ApprovalStatus = "approved"
+			needsProfileWrite = true
+		}
+	}
 	if needsProfileWrite {
 		if err := a.userFirebase.putUserProfile(r.Context(), profile); err != nil {
 			log.Printf("write Firebase user profile failed: %v", err)
 			http.Error(w, "Profil akun tidak dapat disimpan ke Firebase Realtime Database.", http.StatusBadGateway)
 			return
 		}
+	}
+	if profile.ApprovalStatus == "pending" {
+		a.render(w, "login", PageData{Title: "Masuk", IsAuth: true, Error: "Akun Anda masih menunggu persetujuan administrator."})
+		return
+	}
+	if profile.ApprovalStatus == "rejected" {
+		a.render(w, "login", PageData{Title: "Masuk", IsAuth: true, Error: "Akses akun ini ditolak. Hubungi administrator jika menurut Anda ini keliru."})
+		return
 	}
 	user, err := a.saveUserMirror(profile)
 	if err != nil {
@@ -692,12 +848,14 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	profile := firebaseUserProfile{
-		UID:    auth.LocalID,
-		Name:   name,
-		Email:  auth.Email,
-		Phone:  phone,
-		Role:   "user",
-		Petaks: make(map[string]firebaseUserPlot),
+		UID:            auth.LocalID,
+		Name:           name,
+		Email:          auth.Email,
+		Phone:          phone,
+		Role:           "user",
+		ApprovalStatus: "pending",
+		CreatedAtMS:    time.Now().UnixMilli(),
+		Petaks:         make(map[string]firebaseUserPlot),
 	}
 	if err := a.userFirebase.putUserProfile(r.Context(), profile); err != nil {
 		log.Printf("write Firebase registration profile failed: %v", err)
@@ -709,11 +867,7 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.startSession(w, r, auth.Email); err != nil {
-		http.Error(w, "Akun dibuat, tetapi sesi tidak dapat dimulai. Silakan masuk.", http.StatusInternalServerError)
-		return
-	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/account-pending", http.StatusSeeOther)
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
@@ -746,6 +900,29 @@ func (a *App) history(w http.ResponseWriter, r *http.Request) {
 	}
 	if !selectPetak(&data, r.URL.Query().Get("petak"), r.URL.Query().Get("owner_uid")) {
 		http.NotFound(w, r)
+		return
+	}
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	dateFilter := strings.TrimSpace(r.URL.Query().Get("date"))
+	if len(search) > 100 {
+		http.Error(w, "Kata pencarian maksimal 100 karakter.", http.StatusBadRequest)
+		return
+	}
+	if dateFilter != "" {
+		if _, err := time.Parse("2006-01-02", dateFilter); err != nil {
+			http.Error(w, "Tanggal riwayat tidak valid.", http.StatusBadRequest)
+			return
+		}
+	}
+	if search != "" || dateFilter != "" {
+		data.HistoryPage = 1
+		data.HistoryFiltered = true
+		data.HistorySearch = search
+		data.HistoryDate = dateFilter
+		data.HistoryPageSize = firebaseChartHistoryLimit
+		a.loadDeviceData(r.Context(), &data, "filtered", "")
+		filterHistoryForPage(&data, search, dateFilter)
+		a.render(w, "history", data)
 		return
 	}
 	before := r.URL.Query().Get("before")
@@ -847,16 +1024,355 @@ func (a *App) profile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !a.isSuperAdmin(user) {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
+	active := "Profil"
+	if a.isSuperAdmin(user) {
+		active = "Manajemen"
 	}
-	data, err := a.pageData(r.Context(), user, "Manajemen")
+	data, err := a.pageData(r.Context(), user, active)
 	if err != nil {
 		http.Error(w, "Data petak tidak dapat dimuat.", http.StatusInternalServerError)
 		return
 	}
+	switch r.URL.Query().Get("picture") {
+	case "updated":
+		data.ProfileNotice = "Foto profil berhasil diperbarui."
+	case "removed":
+		data.ProfileNotice = "Foto profil berhasil dihapus."
+	case "invalid":
+		data.ProfileError = "Pilih file gambar PNG atau JPEG yang valid."
+	case "too_large":
+		data.ProfileError = "Ukuran foto maksimal 5 MB."
+	case "storage":
+		data.ProfileError = "Foto profil tidak dapat disimpan. Coba lagi."
+	}
 	a.render(w, "profile", data)
+}
+
+func (a *App) editProfilePage(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	data, err := a.pageData(r.Context(), user, "Edit Profil")
+	if err != nil {
+		http.Error(w, "Data profil tidak dapat dimuat.", http.StatusInternalServerError)
+		return
+	}
+	if r.URL.Query().Get("updated") == "true" {
+		data.ProfileNotice = "Informasi profil berhasil diperbarui."
+	}
+	a.render(w, "profile_edit", data)
+}
+
+func (a *App) updateProfile(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Form tidak dapat dibaca.", http.StatusBadRequest)
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	phone := strings.TrimSpace(r.FormValue("phone"))
+	if name == "" || !utf8.ValidString(name) || len(name) > 100 || phone == "" || !utf8.ValidString(phone) || len(phone) > 32 {
+		data, err := a.pageData(r.Context(), user, "Edit Profil")
+		if err != nil {
+			http.Error(w, "Data profil tidak dapat dimuat.", http.StatusInternalServerError)
+			return
+		}
+		data.ProfileName = name
+		data.ProfilePhone = phone
+		data.ProfileError = "Nama wajib diisi (maksimal 100 karakter) dan nomor telepon maksimal 32 karakter."
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		a.render(w, "profile_edit", data)
+		return
+	}
+	profile, found, err := a.userFirebase.getUserProfile(r.Context(), user.FirebaseUID)
+	if err != nil || !found {
+		if err != nil {
+			log.Printf("read Firebase profile for update %q: %v", user.FirebaseUID, err)
+		}
+		http.Error(w, "Profil Firebase tidak dapat dibaca.", http.StatusBadGateway)
+		return
+	}
+	profile.Name = name
+	profile.Phone = phone
+	if err := a.userFirebase.putUserProfile(r.Context(), profile); err != nil {
+		log.Printf("update Firebase profile for %q: %v", user.FirebaseUID, err)
+		http.Error(w, "Profil tidak dapat disimpan ke Firebase.", http.StatusBadGateway)
+		return
+	}
+	if _, err := a.saveUserMirror(profile); err != nil {
+		log.Printf("update local profile mirror for %q: %v", user.Email, err)
+		http.Error(w, "Profil Firebase tersimpan tetapi mirror lokal gagal diperbarui.", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/profile/edit?updated=true", http.StatusSeeOther)
+}
+
+func (a *App) settings(w http.ResponseWriter, r *http.Request) {
+	a.renderAccountInfo(w, r, "Pengaturan")
+}
+
+func (a *App) help(w http.ResponseWriter, r *http.Request) {
+	a.renderAccountInfo(w, r, "Pusat Bantuan")
+}
+
+func (a *App) terms(w http.ResponseWriter, r *http.Request) {
+	a.render(w, "info", PageData{Title: "Syarat & Ketentuan", Active: "Syarat & Ketentuan", IsAuth: true})
+}
+
+func (a *App) privacy(w http.ResponseWriter, r *http.Request) {
+	a.render(w, "info", PageData{Title: "Kebijakan Privasi", Active: "Kebijakan Privasi", IsAuth: true})
+}
+
+func (a *App) renderAccountInfo(w http.ResponseWriter, r *http.Request, active string) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	data, err := a.pageData(r.Context(), user, active)
+	if err != nil {
+		http.Error(w, "Data akun tidak dapat dimuat.", http.StatusInternalServerError)
+		return
+	}
+	a.render(w, "info", data)
+}
+
+func (a *App) adminDashboard(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	if !a.isSuperAdmin(user) {
+		http.Error(w, "Hanya super admin yang dapat membuka dashboard admin.", http.StatusForbidden)
+		return
+	}
+	data, err := a.pageData(r.Context(), user, "Admin")
+	if err != nil {
+		http.Error(w, "Data admin tidak dapat dimuat.", http.StatusInternalServerError)
+		return
+	}
+	if rawYear := r.URL.Query().Get("year"); rawYear != "" {
+		year, parseErr := strconv.Atoi(rawYear)
+		if parseErr != nil || year < 2000 || year > time.Now().Year()+1 {
+			http.Error(w, "Tahun statistik tidak valid.", http.StatusBadRequest)
+			return
+		}
+		data.AdminYear = year
+		data.AdminMonthCounts = make([]int, 12)
+		for _, adminUser := range data.AdminUsers {
+			if adminUser.CreatedAtMS > 0 {
+				createdAt := time.UnixMilli(adminUser.CreatedAtMS)
+				if createdAt.Year() == year {
+					data.AdminMonthCounts[int(createdAt.Month())-1]++
+				}
+			}
+		}
+		data.AdminMonthHeights = monthlyBarHeights(data.AdminMonthCounts)
+	}
+	data.AdminApprovalHistory, err = a.userFirebase.getApprovalHistory(r.Context(), 50)
+	if err != nil {
+		log.Printf("read Firebase approval history: %v", err)
+		http.Error(w, "Riwayat persetujuan tidak dapat dimuat.", http.StatusBadGateway)
+		return
+	}
+	switch r.URL.Query().Get("approval") {
+	case "approved":
+		data.AdminNotice = "Akun berhasil disetujui."
+	case "rejected":
+		data.AdminNotice = "Akun ditolak dan akses web-nya diblokir."
+	case "error":
+		data.AdminError = "Status akun berubah, tetapi pencatatan riwayat atau penghapusan akun Firebase gagal. Periksa log server."
+	}
+	a.render(w, "admin", data)
+}
+
+func (a *App) updateApproval(w http.ResponseWriter, r *http.Request) {
+	admin, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	if !a.isSuperAdmin(admin) {
+		http.Error(w, "Hanya super admin yang dapat mengubah persetujuan akun.", http.StatusForbidden)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Form tidak dapat dibaca.", http.StatusBadRequest)
+		return
+	}
+	uid := strings.TrimSpace(r.FormValue("uid"))
+	decision := strings.TrimSpace(r.FormValue("decision"))
+	if !validFirebaseKey(uid) || (decision != "approved" && decision != "rejected") {
+		http.Error(w, "Keputusan persetujuan tidak valid.", http.StatusUnprocessableEntity)
+		return
+	}
+	profile, found, err := a.userFirebase.getUserProfile(r.Context(), uid)
+	if err != nil {
+		log.Printf("read Firebase profile for approval %q: %v", uid, err)
+		http.Error(w, "Profil pengguna tidak dapat dibaca.", http.StatusBadGateway)
+		return
+	}
+	if !found || normalizeEmail(profile.Email) == a.superAdminEmail || profile.Role == "super_admin" {
+		http.Error(w, "Pengguna tidak ditemukan atau tidak dapat diubah.", http.StatusNotFound)
+		return
+	}
+	if normalizedApprovalStatus(profile.ApprovalStatus) != "pending" {
+		http.Error(w, "Akun ini tidak lagi menunggu persetujuan.", http.StatusConflict)
+		return
+	}
+	if decision == "rejected" && a.firebaseAdmin == nil {
+		http.Error(w, "Penolakan membutuhkan konfigurasi Firebase Admin untuk menonaktifkan akun.", http.StatusServiceUnavailable)
+		return
+	}
+	if decision == "rejected" {
+		if err := a.firebaseAdmin.deleteUser(r.Context(), uid); err != nil {
+			log.Printf("delete rejected Firebase Auth user %q: %v", uid, err)
+			http.Error(w, "Akun Firebase tidak dapat dinonaktifkan; status belum diubah. Coba lagi.", http.StatusBadGateway)
+			return
+		}
+	}
+	now := time.Now().UnixMilli()
+	if err := a.userFirebase.patchUserProfile(r.Context(), uid, map[string]any{"approval_status": decision}); err != nil {
+		log.Printf("set Firebase approval status for %q: %v", uid, err)
+		http.Error(w, "Status persetujuan tidak dapat disimpan.", http.StatusBadGateway)
+		return
+	}
+	event := firebaseApprovalEvent{
+		UID:         uid,
+		Name:        profile.Name,
+		Email:       profile.Email,
+		Status:      decision,
+		TimestampMS: now,
+	}
+	if err := a.userFirebase.addApprovalEvent(r.Context(), event); err != nil {
+		log.Printf("write Firebase approval history for %q: %v", uid, err)
+		http.Redirect(w, r, "/admin?approval=error", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/admin?approval="+url.QueryEscape(decision), http.StatusSeeOther)
+}
+
+func (a *App) profilePicture(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	var picture []byte
+	var contentType string
+	err := a.db.QueryRow(
+		"SELECT profile_picture, COALESCE(profile_picture_mime, '') FROM users WHERE email = ?",
+		user.Email,
+	).Scan(&picture, &contentType)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(picture) == 0) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		log.Printf("read profile picture for %q: %v", user.Email, err)
+		http.Error(w, "Foto profil tidak dapat dimuat.", http.StatusInternalServerError)
+		return
+	}
+	if contentType != "image/png" && contentType != "image/jpeg" {
+		log.Printf("profile picture for %q has unsupported content type %q", user.Email, contentType)
+		http.Error(w, "Format foto profil tidak valid.", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(picture)))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(picture)
+}
+
+func (a *App) uploadProfilePicture(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, profilePictureMaxBytes)
+	if err := r.ParseMultipartForm(profilePictureMaxBytes); err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			http.Redirect(w, r, "/profile?picture=too_large", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/profile?picture=invalid", http.StatusSeeOther)
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, _, err := r.FormFile("picture")
+	if err != nil {
+		http.Redirect(w, r, "/profile?picture=invalid", http.StatusSeeOther)
+		return
+	}
+	defer file.Close()
+	picture, err := io.ReadAll(io.LimitReader(file, profilePictureMaxBytes+1))
+	if err != nil {
+		http.Redirect(w, r, "/profile?picture=invalid", http.StatusSeeOther)
+		return
+	}
+	if len(picture) > profilePictureMaxBytes {
+		http.Redirect(w, r, "/profile?picture=too_large", http.StatusSeeOther)
+		return
+	}
+	contentType, err := validateProfilePicture(picture)
+	if err != nil {
+		http.Redirect(w, r, "/profile?picture=invalid", http.StatusSeeOther)
+		return
+	}
+	if _, err := a.db.Exec(
+		"UPDATE users SET profile_picture = ?, profile_picture_mime = ? WHERE email = ?",
+		picture, contentType, user.Email,
+	); err != nil {
+		log.Printf("save profile picture for %q: %v", user.Email, err)
+		http.Redirect(w, r, "/profile?picture=storage", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/profile?picture=updated", http.StatusSeeOther)
+}
+
+func (a *App) deleteProfilePicture(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	if _, err := a.db.Exec(
+		"UPDATE users SET profile_picture = NULL, profile_picture_mime = NULL WHERE email = ?",
+		user.Email,
+	); err != nil {
+		log.Printf("delete profile picture for %q: %v", user.Email, err)
+		http.Redirect(w, r, "/profile?picture=storage", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/profile?picture=removed", http.StatusSeeOther)
+}
+
+func validateProfilePicture(picture []byte) (string, error) {
+	config, format, err := image.DecodeConfig(bytes.NewReader(picture))
+	if err != nil {
+		return "", errors.New("profile picture is not a valid image")
+	}
+	if config.Width <= 0 || config.Height <= 0 || config.Width > 4096 || config.Height > 4096 ||
+		int64(config.Width)*int64(config.Height) > 16_000_000 {
+		return "", errors.New("profile picture dimensions are not supported")
+	}
+	decoded, decodedFormat, err := image.Decode(bytes.NewReader(picture))
+	if err != nil || decoded == nil || decodedFormat != format ||
+		decoded.Bounds().Dx() != config.Width || decoded.Bounds().Dy() != config.Height {
+		return "", errors.New("profile picture data is incomplete or invalid")
+	}
+	switch format {
+	case "png":
+		return "image/png", nil
+	case "jpeg":
+		return "image/jpeg", nil
+	default:
+		return "", errors.New("profile picture must be PNG or JPEG")
+	}
 }
 
 func (a *App) addPlot(w http.ResponseWriter, r *http.Request) {
@@ -1271,20 +1787,28 @@ func (a *App) pageData(ctx context.Context, user User, active string) (PageData,
 	if name == "" {
 		name = "User"
 	}
+	var hasProfilePicture int
+	if err := a.db.QueryRow(
+		"SELECT profile_picture IS NOT NULL AND length(profile_picture) > 0 FROM users WHERE email = ?",
+		user.Email,
+	).Scan(&hasProfilePicture); err != nil {
+		return PageData{}, fmt.Errorf("read profile picture status: %w", err)
+	}
 	chartNow := time.Now()
 	data := PageData{
-		Title:        active,
-		Active:       active,
-		Petaks:       plots,
-		UserName:     name,
-		UserEmail:    profile.Email,
-		IsSuperAdmin: isSuperAdmin,
-		Initials:     initials(name),
-		Today:        indonesianDate(chartNow),
-		WaterLevel:   state.WaterLevel,
-		FlowRate:     state.FlowRate,
-		FlowPercent:  state.FlowRate / 120 * 100,
-		Pressure:     state.Pressure,
+		Title:             active,
+		Active:            active,
+		Petaks:            plots,
+		UserName:          name,
+		UserEmail:         profile.Email,
+		IsSuperAdmin:      isSuperAdmin,
+		Initials:          initials(name),
+		HasProfilePicture: hasProfilePicture != 0,
+		Today:             indonesianDate(chartNow),
+		WaterLevel:        state.WaterLevel,
+		FlowRate:          state.FlowRate,
+		FlowPercent:       state.FlowRate / 120 * 100,
+		Pressure:          state.Pressure,
 		PressureLabel: strings.ReplaceAll(
 			strconv.FormatFloat(state.Pressure, 'f', 1, 64),
 			".",
@@ -1309,7 +1833,28 @@ func (a *App) pageData(ctx context.Context, user User, active string) (PageData,
 			return PageData{}, err
 		}
 		data.AdminUsers = adminUsers
+		data.AdminMonthCounts = make([]int, 12)
+		data.AdminMonthLabels = []string{"Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"}
+		data.AdminYear = chartNow.Year()
+		data.AdminTotalUsers = len(adminUsers)
+		for _, adminUser := range adminUsers {
+			data.AdminTotalPetaks += adminUser.PetakCount
+			if adminUser.ApprovalStatus == "pending" {
+				data.AdminPendingUsers = append(data.AdminPendingUsers, adminUser)
+				data.AdminPendingCount++
+			}
+			if adminUser.CreatedAtMS > 0 {
+				createdAt := time.UnixMilli(adminUser.CreatedAtMS)
+				if createdAt.Year() == data.AdminYear {
+					data.AdminMonthCounts[int(createdAt.Month())-1]++
+				}
+			}
+		}
+		data.AdminMonthHeights = monthlyBarHeights(data.AdminMonthCounts)
 	}
+	data.ProfileName = profile.Name
+	data.ProfilePhone = profile.Phone
+	data.SupportEmail = a.superAdminEmail
 	return data, nil
 }
 
@@ -1441,7 +1986,18 @@ func (a *App) loadDeviceData(ctx context.Context, data *PageData, historyDirecti
 	if historyDirection == "" {
 		return
 	}
-	history, err := a.firebase.getDeviceHistory(ctx, plot.DeviceID, historyDirection, historyCursor)
+	var records []firebaseHistoryRecord
+	if data.Active == "Beranda" && historyDirection == "latest" {
+		records, err = a.firebase.getDeviceChartHistory(ctx, plot.DeviceID)
+	} else if historyDirection == "filtered" {
+		records, err = a.firebase.getDeviceChartHistory(ctx, plot.DeviceID)
+	} else {
+		var history firebaseHistoryPage
+		history, err = a.firebase.getDeviceHistory(ctx, plot.DeviceID, historyDirection, historyCursor)
+		records = history.Records
+		data.HistoryOlderCursor = history.OldestKey
+		data.HasOlderHistory = history.HasOlder
+	}
 	if err != nil {
 		log.Printf("read Firebase device history %q: %v", plot.DeviceID, err)
 		data.DeviceError = "Riwayat perangkat tidak dapat dimuat dari Firebase."
@@ -1449,8 +2005,8 @@ func (a *App) loadDeviceData(ctx context.Context, data *PageData, historyDirecti
 		data.ChartPoints = ""
 		return
 	}
-	data.Events = make([]Activity, 0, len(history.Records))
-	for _, record := range history.Records {
+	data.Events = make([]Activity, 0, len(records))
+	for _, record := range records {
 		data.Events = append(data.Events, activityFromDeviceEvent(record.Key, record.Event))
 	}
 	data.ChartPoints = makeDeviceChartPoints(data.Events, time.UnixMilli(data.ChartStartMS))
@@ -1458,8 +2014,43 @@ func (a *App) loadDeviceData(ctx context.Context, data *PageData, historyDirecti
 		data.Events = data.Events[:5]
 	}
 	data.HistoryPageSize = firebaseHistoryPageSize
-	data.HistoryOlderCursor = history.OldestKey
-	data.HasOlderHistory = history.HasOlder
+}
+
+func filterHistoryForPage(data *PageData, search, dateFilter string) {
+	query := strings.ToLower(strings.TrimSpace(search))
+	var wantedDate time.Time
+	if dateFilter != "" {
+		wantedDate, _ = time.Parse("2006-01-02", dateFilter)
+	}
+	filtered := make([]Activity, 0, len(data.Events))
+	for _, event := range data.Events {
+		if query != "" && !strings.Contains(strings.ToLower(
+			event.Time+" "+event.Description+" "+event.Mode+" "+event.Key,
+		), query) {
+			continue
+		}
+		if !wantedDate.IsZero() {
+			eventTime := eventTimestampWITA(event)
+			if eventTime.IsZero() || eventTime.Format("2006-01-02") != wantedDate.Format("2006-01-02") {
+				continue
+			}
+		}
+		filtered = append(filtered, event)
+	}
+	data.Events = filtered
+}
+
+func eventTimestampWITA(event Activity) time.Time {
+	location := time.FixedZone("WITA", 8*60*60)
+	if event.TimestampMS > 0 {
+		return time.UnixMilli(event.TimestampMS).In(location)
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "02/01/2006 15.04.05"} {
+		if parsed, err := time.ParseInLocation(layout, event.Time, location); err == nil {
+			return parsed
+		}
+	}
+	return time.Time{}
 }
 
 func activityFromDeviceEvent(key string, event deviceEvent) Activity {
@@ -1610,7 +2201,7 @@ func (a *App) getUser(email string) (User, error) {
 
 func (a *App) saveUserMirror(profile firebaseUserProfile) (User, error) {
 	_, err := a.db.Exec(
-		"INSERT INTO users (email, name, phone, password_salt, password_hash, role, firebase_uid) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET role = excluded.role, firebase_uid = excluded.firebase_uid",
+		"INSERT INTO users (email, name, phone, password_salt, password_hash, role, firebase_uid) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET name = excluded.name, phone = excluded.phone, role = excluded.role, firebase_uid = excluded.firebase_uid",
 		profile.Email, profile.Name, profile.Phone, []byte{}, []byte{}, profile.Role, profile.UID,
 	)
 	if err != nil {
@@ -1637,11 +2228,14 @@ func (a *App) listUsers(ctx context.Context) ([]AdminUser, error) {
 			continue
 		}
 		users = append(users, AdminUser{
-			UID:   profile.UID,
-			Email: profile.Email,
-			Name:  profile.Name,
-			Phone: profile.Phone,
-			Role:  "user",
+			UID:            profile.UID,
+			Email:          profile.Email,
+			Name:           profile.Name,
+			Phone:          profile.Phone,
+			Role:           "user",
+			ApprovalStatus: normalizedApprovalStatus(profile.ApprovalStatus),
+			CreatedAtMS:    profile.CreatedAtMS,
+			PetakCount:     len(profile.Petaks),
 		})
 	}
 	return users, nil

@@ -1,0 +1,73 @@
+{{define "content"}}
+<header class="page-heading">
+  <div>
+    <p class="eyebrow">PANEL ADMINISTRATOR</p>
+    <h1>Halo, {{.UserName}}</h1>
+    <p class="muted">Ringkasan pengguna, petak, dan persetujuan akun.</p>
+  </div>
+  <a class="hero-profile" href="/profile" aria-label="Buka profil"><img src="/static/assets/icare-icon.png" alt=""></a>
+</header>
+{{if .AdminNotice}}<p class="notice" role="status">{{.AdminNotice}}</p>{{end}}
+{{if .AdminError}}<p class="alert" role="alert">{{.AdminError}}</p>{{end}}
+<section class="card admin-chart-card">
+  <div class="section-heading">
+    <div><h2>Manajemen Pengguna</h2><p class="muted">Pendaftaran akun per bulan</p></div>
+    <form method="get" action="/admin" class="admin-year-form">
+      <label for="admin-year">Tahun</label>
+      <input id="admin-year" name="year" type="number" min="2000" max="{{.AdminYear}}" value="{{.AdminYear}}">
+      <button class="button button-outline" type="submit">Tampilkan</button>
+    </form>
+  </div>
+  <div class="admin-chart" role="img" aria-label="Jumlah pendaftaran per bulan pada tahun {{.AdminYear}}">
+    {{range $index, $height := .AdminMonthHeights}}
+    <div class="admin-chart-column">
+      <span class="admin-chart-value">{{index $.AdminMonthCounts $index}}</span>
+      <span class="admin-chart-track"><span class="admin-chart-bar" style="height:{{$height}}%"></span></span>
+      <span class="admin-chart-label">{{index $.AdminMonthLabels $index}}</span>
+    </div>
+    {{end}}
+  </div>
+  <div class="admin-summary-links">
+    <a class="admin-summary-item" href="/profile"><span class="admin-summary-icon" aria-hidden="true">♙</span><strong>{{.AdminTotalUsers}}</strong><span>Data User</span></a>
+    <a class="admin-summary-item" href="/profile"><span class="admin-summary-icon" aria-hidden="true">⌂</span><strong>{{.AdminTotalPetaks}}</strong><span>Petak Lahan</span></a>
+    <a class="admin-summary-item" href="/devices"><span class="admin-summary-icon" aria-hidden="true">▥</span><strong>{{.AdminPendingCount}}</strong><span>Menunggu Approval</span></a>
+  </div>
+</section>
+<section class="admin-approval-section">
+  <div class="section-heading"><h2>Butuh Approval</h2><span class="muted">{{.AdminPendingCount}} akun</span></div>
+  {{if .AdminPendingUsers}}
+  <div class="admin-user-list">
+    {{range .AdminPendingUsers}}
+    <article class="card admin-user-card">
+      <div class="admin-user-avatar" aria-hidden="true">{{if .Name}}{{printf "%.1s" .Name}}{{else}}U{{end}}</div>
+      <div class="admin-user-details"><h3>{{.Name}}</h3><p>{{.Email}}</p><span>{{if gt .CreatedAtMS 0}}{{formatAgo .CreatedAtMS}}{{else}}Tanggal daftar tidak tersedia{{end}}</span></div>
+      <div class="admin-user-actions">
+        <form method="post" action="/admin/approval" hx-boost="false">
+          <input type="hidden" name="uid" value="{{.UID}}"><input type="hidden" name="decision" value="approved">
+          <button class="button button-approve" type="submit">Setujui</button>
+        </form>
+        <form method="post" action="/admin/approval" hx-boost="false" onsubmit="return confirm('Tolak akun ini dan hapus akses Firebase-nya?')">
+          <input type="hidden" name="uid" value="{{.UID}}"><input type="hidden" name="decision" value="rejected">
+          <button class="button button-reject" type="submit">Tolak</button>
+        </form>
+      </div>
+    </article>
+    {{end}}
+  </div>
+  {{else}}<p class="card empty-state">Tidak ada akun yang menunggu persetujuan.</p>{{end}}
+</section>
+<section class="card profile-info">
+  <h2>Riwayat persetujuan</h2>
+  {{if .AdminApprovalHistory}}
+  <div class="admin-approval-history">
+    {{range .AdminApprovalHistory}}
+    <div class="admin-history-row"><span class="approval-status {{.Status}}">{{if eq .Status "approved"}}Disetujui{{else}}Ditolak{{end}}</span><span><strong>{{.Name}}</strong><br><span class="muted">{{.Email}}</span></span><time>{{.Time}}</time></div>
+    {{end}}
+  </div>
+  {{else}}<p class="muted">Belum ada tindakan persetujuan.</p>{{end}}
+</section>
+<section class="card profile-info">
+  <h2>Kelola aplikasi</h2>
+  <div class="admin-quick-links"><a class="button button-outline" href="/profile">Data pengguna &amp; petak</a><a class="button button-outline" href="/devices">Statistik &amp; sensor</a></div>
+</section>
+{{end}}

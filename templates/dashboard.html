@@ -7,7 +7,7 @@
   </div>
   <div class="hero-actions">
     <span class="hero-connection"><span class="status-dot" data-realtime-dot></span><span data-realtime-status>{{if .FirebaseConnected}}Realtime aktif{{else if .LinkedDeviceID}}Firebase offline{{else}}Menunggu petak perangkat{{end}}</span></span>
-    {{if .IsSuperAdmin}}<a class="hero-profile" href="/profile" aria-label="Buka manajemen"><span>{{.Initials}}</span></a>{{else}}<span class="hero-profile" aria-label="Akun {{.UserName}}"><span>{{.Initials}}</span></span>{{end}}
+    <a class="hero-profile" href="/profile" aria-label="Buka profil">{{if .HasProfilePicture}}<img src="/profile/picture" alt="Foto profil {{.UserName}}">{{else}}<span>{{.Initials}}</span>{{end}}</a>
   </div>
 </header>
 
